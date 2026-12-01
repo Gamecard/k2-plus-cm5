@@ -855,6 +855,10 @@ Stand 01.12.2026. Erster Lauf am Gerät 01.12.2026 (G28 kalt 1×, G28 Z bei 140 
 
 **Nachmessung** (`home_verify_samples`, Default **0** = aus; `config-pi/printer.cfg` setzt 3):
 - `homing.cfg` ruft nach jedem `G28 Z` den Befehl `KTWO_PRTOUCH_HOME_VERIFY` auf, wenn `home_verify_samples >= 2`.
+- Ausnahme: Liegt das Bett beim G28 noch mehr als 3 °C unter seinem Ziel, wird nicht nachgemessen (Meldung „Nachmessung
+  ausgelassen: Bett heizt noch“). Beim Aufheizen wandert die Kontakthöhe stetig: 01.12.2026 im ersten G28 des
+  START_PRINT bei Bett 71 → 90 °C zehn Proben von −0,025 auf −0,130 mm, keine Gruppe, Druckabbruch. Das maßgebliche
+  `G28 Z` nach `M190` wird weiter nachgemessen.
 - Die Düse hebt auf `sample_retract_dist` (2 mm) und tastet an Ort und Stelle wiederholt an. Jede Probe läuft über die
   normale Probe-Sitzung: Signalweg-Test, Ruhetest, Lüfterdämpfung, Wegbegrenzung `probe_max_travel_mm`.
 - Nach jeder Probe wird unter den letzten `home_verify_samples + home_verify_max_noisy` Proben (Default 3 + 3) die
