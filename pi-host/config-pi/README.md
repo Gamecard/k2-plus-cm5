@@ -172,6 +172,10 @@ Schicht, desto stärker ziehen sich die Ecken hoch („Warping“).
      Kammerheizung heizt noch (Soll über 40 °C, z. B. bei `M141 S50` ohne `M191` vor `START_PRINT`).
    - Dasselbe gilt für den Abbruch (`CANCEL_PRINT` → `END_PRINT`) und das Aufräumen nach einem Druckfehler
      (`_PI_RESET_STATE`).
+   - OrcaSlicer hängt bei eingeschalteter Kammerregelung hinter `END_PRINT` noch ein eigenes `M141 S0` an. Damit
+     das den Lüfter nicht wieder auf 35 °C stellt, setzt `END_PRINT` den Merker `kammer_langsam`: solange er steht,
+     lässt `M141 S0` das Kühl-Ziel auf 0 (01.12.2026). `START_PRINT` und jedes `M141` mit S über 0 löschen ihn.
+   - Ein Klipper-Neustart stellt das Kühl-Ziel auf den Wert aus `printer.cfg` (35 °C) zurück; der Merker ist dann weg.
    - Der nächste `START_PRINT` ohne Hochtemperatur-Material stellt das Kühl-Ziel wieder auf 35 °C, wenn es auf 0
      steht und die Kammerheizung aus ist. Ein PLA-Druck ohne `M141` in der Datei wird also weiter gekühlt.
    - Ein Klipper-Neustart setzt das Kühl-Ziel ebenfalls auf 35 °C (`target_temp` in `printer.cfg`).

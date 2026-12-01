@@ -1121,6 +1121,33 @@ def test_makros():
         ls, _m = ende(name, 0, 0.0)
         check("%s nach PLA: nur M141 S0 (Kühlen auf 35 wie Stock)" % name,
               "M141 S0" in ls and tf0 not in ls, ls)
+        kl1 = "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=kammer_langsam VALUE=1"
+        check("%s nach ASA: Merker kammer_langsam=1" % name, kl1 in ende(name, 1, 0.0)[0])
+        check("%s nach PLA: Merker kammer_langsam bleibt" % name,
+              kl1 not in ende(name, 0, 0.0)[0])
+
+    # M141 S0 aus der Druckdatei NACH END_PRINT (OrcaSlicer hängt es an,
+    # 01.12.2026): nach Hochtemperatur-Material bleibt das Kühl-Ziel 0
+    kl0 = "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=kammer_langsam VALUE=0"
+
+    def m141(s, kl):
+        pr = TB._rprinter(param, kcfg)
+        pr["gcode_macro _PI_CHAMBER_MAX"] = {"fallback": 60}
+        pr["gcode_macro _PI_MESH_STATUS"] = dict(ms_voll, kammer_langsam=kl)
+        return TB._render(env, macros, "M141", pr, {"S": str(s)})[0]
+    ls = m141(0, 1)
+    check("M141 S0 nach ASA-Druckende (Merker): Kühl-Ziel 0, nicht 35",
+          tf0 in ls and tf35 not in ls and kl0 not in ls, ls)
+    ls = m141(0, 0)
+    check("M141 S0 ohne Merker: Kühl-Ziel 35 (Stock)", tf35 in ls and tf0 not in ls, ls)
+    ls = m141(35, 1)
+    check("M141 S35 mit Merker: Kühl-Ziel 35, Merker gelöscht",
+          "SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=35" in ls
+          and kl0 in ls, ls)
+    ls = m141(50, 1)
+    check("M141 S50 mit Merker: Merker gelöscht", kl0 in ls, ls)
+    check("M141 S35 ohne Merker: Merker unberührt", kl0 not in m141(35, 0))
+    check("START_PRINT löscht kammer_langsam", kl0 in start(220, 50, 0)[0])
 
     # Bauteillüfter-Grenze (17.11.2026)
     def m106(params, hd=1, gem=0, lmax=30):
