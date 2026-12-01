@@ -1,6 +1,6 @@
 # Schnellstart: Creality K2 Plus mit Upstream-Klipper auf einem Raspberry Pi CM5
 
-> **ALPHA – Stand 24.10.2026 – Nachbau auf eigene Gefahr.**
+> **ALPHA – Stand 24.10.2026.**
 > Diese Anleitung führt vom unveränderten K2 Plus zu einem K2 Plus, dessen Upper-Board (Allwinner T113 in der
 > Display-Einheit) durch einen Raspberry Pi Compute Module 5 (CM5) mit Upstream-Klipper ersetzt ist. Sie fasst die
 > Detaildokumente zusammen und verlinkt sie. **Maßgeblich bei Abweichungen sind die verlinkten Dokumente**, vor allem
@@ -13,7 +13,7 @@ Original-Upper-Board läuft), `<datum>` = Datum im Paketnamen, `<rs485-adapter>`
 
 ## Inhalt
 
-0. [Was ist das? Risiken und Haftung](#0-was-ist-das-risiken-und-haftung)
+0. [Was ist das? Risiken](#0-was-ist-das-risiken)
 1. [Voraussetzungen](#1-voraussetzungen)
 2. [VOR dem Umbau am Original sichern](#2-vor-dem-umbau-am-original-sichern)
 3. [Verkabelung (Übergangslösung)](#3-verkabelung-übergangslösung)
@@ -27,7 +27,7 @@ Original-Upper-Board läuft), `<datum>` = Datum im Paketnamen, `<rs485-adapter>`
 
 ---
 
-## 0. Was ist das? Risiken und Haftung
+## 0. Was ist das? Risiken
 
 **Was getauscht wird:** Nur das Upper-Board (T113). Bridge-Board, Mainboard, Düsen-Platine, Motoren, CFS und
 Riemen-Module bleiben im Gerät und behalten ihre Creality-Firmware. Auf dem Pi laufen Upstream-Klipper, Moonraker und
@@ -50,9 +50,8 @@ Offen sind u. a. die Punkte in Abschnitt 9 und die offenen Schritte im Fahrplan.
   `TURN_OFF_HEATERS`.
 - Der Eingriff kann Garantie- bzw. Gewährleistungsansprüche gegenüber Creality beeinträchtigen.
 
-**Lizenz und Haftung:** Software (z. B. `pi-host/`) unter GPL-3.0-or-later (`LICENSE`). Hardware-Entwürfe in
-`hardware/` unter CC BY-NC-SA 4.0, Alpha, nur für Testzwecke. Haftungsausschluss, soweit gesetzlich zulässig:
-[`hardware/LIZENZ-UND-HAFTUNG.md`](hardware/LIZENZ-UND-HAFTUNG.md). Es gibt keine Gewährleistung und keinen Support.
+**Lizenz:** Software (z. B. `pi-host/`) unter GPL-3.0-or-later (`LICENSE`). Hardware-Entwürfe in
+`hardware/` unter CC BY-NC-SA 4.0, Alpha, nur für Testzwecke: [`hardware/LIZENZ.md`](hardware/LIZENZ.md).
 
 **Was der Pi nie tut:** keine Firmware flashen (MCUs, Motoren, CFS, Riemen-Module), keine Motor-Kalibrierung, kein
 Löschen der CFS-Datenbank. Der Sendeschutz in den Modulen sperrt diese Befehle. Deshalb ist der Rückweg zum Original
@@ -729,6 +728,6 @@ Noch nicht umgesetzt bzw. nicht möglich (Stand 24.10.2026):
 | [`pi-host/config-pi/README.md`](pi-host/config-pi/README.md) | Konfiguration: Zuordnung Stock → Pi, Makros, Offline-Validierung |
 | [`pi-host/README.md`](pi-host/README.md) | Module, insbesondere Motor-Init (`k2_motor`) |
 | `pi-host/README-k2_*.md` | je Modul: CFS (`k2_box`), Kraftsensor (`k2_prtouch`), Riemen (`k2_belt`), Beschleunigungssensor (`k2_lis2dw`), Sicherheit (`k2_safety`), Kammer (`k2_chamber`), Fahrgrenzen (`k2_limits`), Düsen-Temperaturkompensation (`k2_nozzle_tempcomp`), Wiedereinstieg (`k2_resume`), Dateiprüfung (`k2_dateipruefung`), Konsole (`k2_konsole`) |
-| [`hardware/LIZENZ-UND-HAFTUNG.md`](hardware/LIZENZ-UND-HAFTUNG.md) | Lizenz und Haftungsausschluss der Hardware-Entwürfe |
+| [`hardware/LIZENZ.md`](hardware/LIZENZ.md) | Lizenz der Hardware-Entwürfe |
 | [`hardware/k2-pi-cm5-traeger/README.md`](hardware/k2-pi-cm5-traeger/README.md) | Trägerplatine Alpha 1 (seit 09.11.2026 in Betrieb) |
 | [`pi-host/traeger-alpha1/README-traeger-alpha1.md`](pi-host/traeger-alpha1/README-traeger-alpha1.md) | Softwarepaket und Umstiegsanleitung für die Trägerplatine (am Träger in Betrieb) |

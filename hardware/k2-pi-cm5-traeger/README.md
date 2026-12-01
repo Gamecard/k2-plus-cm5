@@ -1,7 +1,7 @@
 # K2-CM5-Träger Alpha 1 (Weg B) – Layout-Entwurf (23.10.2026, Umbau 24.10.2026)
 
-> **ALPHA – NUR FÜR TESTZWECKE – NICHT FÜR DEN KOMMERZIELLEN EINSATZ – NUTZUNG AUF EIGENE GEFAHR.**
-> Lizenz und Haftungsausschluss: siehe [`../LIZENZ-UND-HAFTUNG.md`](../LIZENZ-UND-HAFTUNG.md).
+> **ALPHA – NUR FÜR TESTZWECKE – NICHT FÜR DEN KOMMERZIELLEN EINSATZ.**
+> Lizenz: siehe [`../LIZENZ.md`](../LIZENZ.md).
 
 > **Status (11.11.2026): Alpha 1 – gefertigt (JLC), seit 09.11.2026 an einem Drucker in Betrieb.** Layout
 > DRC/ERC 0 Fehler. Am Gerät geprüft: Versorgung aus den 24 V des Druckers, beide MCUs über das Original-Flachkabel, RS485 über den Treiber der Platine (Motor-Init aller fünf Motoren, CFS-Box), Strommessung (INA226 24 V und 5 V), CAN-Controller erkannt, Stromausfall-Erkennung, beide Kamera-USB, erste Drucke mit CFS-Wechsel. **Fehler:** Der Display-Stecker J12 ist gespiegelt belegt (siehe Warnung unten). **Offen:** Ethernet, CAN mit angeschlossenem Teilnehmer, CM5-Temperatur unter Dauerlast (passiver Kühler, bisher 63–66 °C, keine Drosselung).

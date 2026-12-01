@@ -1,6 +1,6 @@
 # K2 Plus CM5 – Creality K2 Plus mit Upstream-Klipper auf einem Raspberry Pi CM5
 
-> **ALPHA – Stand 24.10.2026 – Nachbau und Betrieb auf eigene Gefahr.** Bisher an **einem** Drucker erprobt
+> **ALPHA – Stand 24.10.2026.** Bisher an **einem** Drucker erprobt
 > (Stock-Firmware 1.1.7.0). Unsichere Punkte sind in den Dokumenten mit **ANNAHME** bzw. **offen** markiert.
 
 Dieses Repo ersetzt das Upper-Board des Creality K2 Plus (Allwinner T113 in der Display-Einheit) durch einen
@@ -130,7 +130,7 @@ Druckkopf-Platine. Klipper auf dem CM5 spricht mit ihr über den CAN-Anschluss d
 **Ausblick (Idee, nicht begonnen):** eine Version 3 der Platine, die zusätzlich das Bridge-Board ersetzt – eine
 eigene Platine statt T113, Bridge-Board und Adapter.
 
-Das Projekt ist **Alpha**: Nachbau und Betrieb auf eigene Gefahr, Hardware nur für Testzwecke und nicht kommerziell
+Das Projekt ist **Alpha**: Hardware nur für Testzwecke und nicht kommerziell
 (CC BY-NC-SA 4.0, siehe [Lizenzen](#lizenzen)).
 
 ## Status
@@ -198,7 +198,7 @@ eine eigene Leak-Muster-Liste für `pack.sh`).
 | [`pi-host/kiosk/`](pi-host/kiosk/LIESMICH.md) | Mainsail im Vollbild auf dem DSI-Display (cage + Chromium), Display nach 10 min ohne Berührung dunkel, Aufwecken per Touch |
 | `nachbau/` | Python-Nachbau der Creality-Protokolle (RS485-Bus, CFS-Box, Motoren, Adressvergabe, Bootstart, Spülen, Materialdatenbank); `ref-hi/` = Testvektoren |
 | [`hardware/k2-pi-cm5-traeger/`](hardware/k2-pi-cm5-traeger/README.md) | Trägerplatine Alpha 1: Generator, KiCad-Projekt, Fertigungsdaten in `ausgabe/`, Bestell- und Aufbauanleitung |
-| [`hardware/LIZENZ-UND-HAFTUNG.md`](hardware/LIZENZ-UND-HAFTUNG.md) | Lizenz (CC BY-NC-SA 4.0) und Haftungsausschluss der Hardware |
+| [`hardware/LIZENZ.md`](hardware/LIZENZ.md) | Lizenz der Hardware (CC BY-NC-SA 4.0) |
 | `belt_mdl-live.py` | Creality-Original des Riemenmoduls (GPLv3), Vergleichsreferenz für `pi-host/test_k2_belt.py` |
 | [`NOTICES.md`](NOTICES.md), [`LICENSE`](LICENSE) | Herkunfts- und Lizenzhinweise, GPL-3.0 |
 
@@ -217,7 +217,7 @@ eine eigene Leak-Muster-Liste für `pack.sh`).
 
 **Elektrik und Mechanik:**
 
-- Arbeiten an 24 V und an der Drucker-Elektronik erfolgen **auf eigene Gefahr**. Auf dem Bridge-Board liegen
+- Im Drucker liegen 24 V, auf dem Bridge-Board
   RS232-Pegel von ±5,5 V, die Pi-UARTs vertragen höchstens 3,3 V. Stecken und Ziehen nur bei ausgeschaltetem Drucker
   **und** Pi, GND zuerst. Die 5-V-Stifte des Breakouts nie an den Pi.
 - Ab der Bewegungsfreigabe kann der Kopf in den Rahmen, die Düse ins Bett fahren: immer eine Person am Netzschalter,
@@ -225,8 +225,7 @@ eine eigene Leak-Muster-Liste für `pack.sh`).
   nach dem Fahrplan freigegeben.
 - Die Heizungen gehen **nie automatisch** aus (`[idle_timeout]` wie Stock): nach jedem Heizschritt
   `TURN_OFF_HEATERS`.
-- Der Eingriff kann Garantie- bzw. Gewährleistungsansprüche gegenüber dem Hersteller beeinträchtigen. Es gibt keine
-  Gewährleistung und keinen Support.
+- Der Eingriff kann Garantie- bzw. Gewährleistungsansprüche gegenüber dem Hersteller beeinträchtigen.
 
 ## Danksagung
 
@@ -253,7 +252,7 @@ Copyright (C) 2026 Gamecard. Einzelheiten und Herkunft fremder Teile: [`NOTICES.
 - `belt_mdl-live.py` ist ein **Creality-Original** unter **GPLv3** (Lizenzhinweis im Dateikopf).
 - `nachbau/ref-hi/` stammt aus **gitstonelabs/creality-cfs-klipper** (GPL-3.0).
 - **Hardware** (`hardware/`): **CC BY-NC-SA 4.0**, Alpha, nur für Testzwecke, keine kommerzielle Nutzung –
-  Einzelheiten und Haftungsausschluss in [`hardware/LIZENZ-UND-HAFTUNG.md`](hardware/LIZENZ-UND-HAFTUNG.md).
+  Einzelheiten in [`hardware/LIZENZ.md`](hardware/LIZENZ.md).
 - Weitere Herkunftsangaben: [`NOTICES.md`](NOTICES.md).
 
 ## Hinweis

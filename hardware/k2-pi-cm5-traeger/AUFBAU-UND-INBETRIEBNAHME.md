@@ -6,8 +6,8 @@ sondern in [`pi-host/traeger-alpha1/README-traeger-alpha1.md`](../../pi-host/tra
 (im Folgenden **Software-README**). An den passenden
 Stellen steht, welcher Schritt dort an der Reihe ist.
 
-> **ALPHA – NUR FÜR TESTZWECKE – NICHT FÜR DEN KOMMERZIELLEN EINSATZ – NUTZUNG AUF EIGENE GEFAHR.** Lizenz und
-> Haftungsausschluss: [`../LIZENZ-UND-HAFTUNG.md`](../LIZENZ-UND-HAFTUNG.md). Bekannte Kompromisse und Risiken:
+> **ALPHA – NUR FÜR TESTZWECKE – NICHT FÜR DEN KOMMERZIELLEN EINSATZ.** Lizenz:
+> [`../LIZENZ.md`](../LIZENZ.md). Bekannte Kompromisse und Risiken:
 > [`KOMPROMISSE-UND-OFFENE-PUNKTE.md`](KOMPROMISSE-UND-OFFENE-PUNKTE.md).
 
 ## 0. Überblick

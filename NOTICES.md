@@ -9,8 +9,8 @@ das ist dieselbe Person.
   der Protokoll-Nachbau `nachbau/` sowie die Dokumentation außerhalb von `hardware/`: eigene, unabhängig erstellte
   Arbeit unter der **GNU General Public License v3.0 or later** (siehe `LICENSE`).
 - **Hardware** – alles unter `hardware/` (Schaltplan, Layout, Fertigungsdaten, Stücklisten, Generator-Skripte,
-  Bau- und Messanleitungen): **CC BY-NC-SA 4.0**, Alpha, Nutzung auf eigene Gefahr – siehe
-  [`hardware/LIZENZ-UND-HAFTUNG.md`](hardware/LIZENZ-UND-HAFTUNG.md).
+  Bau- und Messanleitungen): **CC BY-NC-SA 4.0**, Alpha – siehe
+  [`hardware/LIZENZ.md`](hardware/LIZENZ.md).
 
 ## Software Dritter, mit der dieses Projekt arbeitet (nicht enthalten)
 
