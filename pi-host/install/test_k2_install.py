@@ -36,10 +36,12 @@ if os.path.isdir(os.path.join(HIER, "pi-host")) and os.path.isfile(os.path.join(
     PIHOST = os.path.join(HIER, "pi-host")          # Paket-Layout
     KIOSK_SRC = os.path.join(HIER, "kiosk")
     TRAEGER_SRC = os.path.join(HIER, "traeger-alpha1")
+    CFS_SRC = os.path.join(HIER, "cfs-faecher")     # pack.sh legt den Ordner in die Paketwurzel
 else:
     PIHOST = os.path.dirname(HIER)                  # Repo-Layout: pi-host/install/
     KIOSK_SRC = os.path.join(PIHOST, "kiosk")
     TRAEGER_SRC = os.path.join(PIHOST, "traeger-alpha1")
+    CFS_SRC = os.path.join(PIHOST, "cfs-faecher")
 KIOSK_DATEIEN = ("kiosk-start.sh", "display-ruhe.py", "k2-kiosk.service", "k2-display-ruhe.service")
 KIOSK_PAKETE = "cage chromium fonts-dejavu-core python3-evdev"
 PAKET_DATEIEN = ("install.sh", "uninstall.sh", "k2cfg.py", "k2web.py",
@@ -225,7 +227,7 @@ class Attrappe:
         schreibe(os.path.join(self.P, "traeger-alpha1", "install-traeger.sh"), FAKE_TRAEGER, 0o755)
         for f in ("index.html", "navi.json"):
             os.makedirs(os.path.join(self.P, "cfs-faecher"), exist_ok=True)
-            shutil.copy2(os.path.join(PIHOST, "cfs-faecher", f), os.path.join(self.P, "cfs-faecher", f))
+            shutil.copy2(os.path.join(CFS_SRC, f), os.path.join(self.P, "cfs-faecher", f))
         zeilen = []
         for wurzel, _d, dateien in os.walk(self.P):
             for f in dateien:
@@ -590,7 +592,7 @@ def main():
         check(ng.count("location /cfs/") == 1 and ng.index("location /cfs/") < ng.index("location /websocket")
               and ("alias %s/cfs-faecher/;" % a.H) in ng and "# k2-pi-paket BEGIN cfs-faecher" in ng,
               "A nginx: genau ein Block /cfs/ mit Paketmarke, alias ~/cfs-faecher/, vor /websocket")
-        check(lies(os.path.join(a.H, "cfs-faecher", "index.html")) == lies(os.path.join(PIHOST, "cfs-faecher", "index.html")),
+        check(lies(os.path.join(a.H, "cfs-faecher", "index.html")) == lies(os.path.join(CFS_SRC, "index.html")),
               "A Filament-Seite ~/cfs-faecher/index.html identisch")
         navi = json.loads(lies(os.path.join(a.C, ".theme", "navi.json")))
         check([n.get("href") for n in navi] == ["/cfs/"], "A Menüeintrag CFS-Fächer in config/.theme/navi.json")
