@@ -3798,6 +3798,421 @@ def test_1113_antast_protokoll():
         check("(1113) Helfer wirft nie", False, str(exc))
 
 
+def test_1201_home_verify():
+    """01.12.2026: G28-Z-Nachmessung (Mehrfachprobe, Median der engsten
+    Gruppe) und Wiederholung bei „kein Auslösen“. Beides Default aus."""
+    import collections
+    # --- reine Funktionen ---
+    check("(1201) engste Gruppe, Ausreißer fällt raus",
+          K.best_subset([0.9, 0.0, 0.0025, 0.0], 3) == [0.0, 0.0, 0.0025]
+          and K.best_subset([1.0, 2.0], 3) is None
+          and K.best_subset([3.0, 1.0, 2.0], 3) == [1.0, 2.0, 3.0])
+    check("(1201) Gruppe nur innerhalb der Spanne, Fenster samples+noisy",
+          K.home_verify_group([0.0, 0.02, 0.04], 3, 3, 0.010) is None
+          and K.home_verify_group([0.0, 0.005, 0.01], 3, 3, 0.010)
+          == [0.0, 0.005, 0.01]
+          and K.home_verify_group([0.0, 0.0, 5.0, 6.0, 7.0, 8.0], 3, 1,
+                                  0.010) is None
+          and K.home_verify_group([0.0, 0.0, 0.0, 5.0], 3, 1, 0.010)
+          == [0.0, 0.0, 0.0])
+    med, shift = K.home_verify_result([-3.0025, -3.0, -3.0], 0.0)
+    txt = K.format_home_verify([-3.0, -3.0025, -3.0], [-3.0025, -3.0, -3.0],
+                               med, shift)
+    check("(1201) Median + Verschiebung, WARNUNG bei > 0,3 mm",
+          med == -3.0 and shift == -3.0 and txt.startswith("WARNUNG")
+          and "Nullpunkt zu hoch" in txt and "+3.0000 mm verschoben" in txt,
+          txt)
+    med, shift = K.home_verify_result([0.0, 0.0025, 0.0025], 0.0)
+    txt = K.format_home_verify([0.0, 0.0025, 0.0025], [0.0, 0.0025, 0.0025],
+                               med, shift)
+    check("(1201) kleine Abweichung ohne Warnung",
+          med == 0.0025 and not txt.startswith("WARNUNG")
+          and "-0.0025 mm verschoben" in txt, txt)
+    check("(1201) Upstream-Meldung „kein Auslösen“ erkannt",
+          K.is_no_trigger_error(
+              RuntimeError("No trigger on probe after full movement"))
+          and not K.is_no_trigger_error(RuntimeError("Timeout during "
+                                                     "endstop homing")))
+    # --- Optionen ---
+    d = K.parse_options({})
+    check("(1201) Defaults aus (Verhalten wie vorher)",
+          d["home_verify_samples"] == 0 and d["no_trigger_retries"] == 0
+          and d["home_verify_max_touches"] == 10
+          and d["home_verify_max_noisy"] == 3
+          and d["home_verify_range"] == 0.010)
+    bad = 0
+    for o in ({"home_verify_samples": 1}, {"home_verify_samples": 6},
+              {"home_verify_samples": 3, "home_verify_max_touches": 2},
+              {"home_verify_max_touches": 16}, {"home_verify_range": 0},
+              {"home_verify_range": 0.2}, {"no_trigger_retries": 3},
+              {"no_trigger_retries": -1}, {"home_verify_max_noisy": -1}):
+        try:
+            K.parse_options(o)
+        except ValueError:
+            bad += 1
+    check("(1201) unzulässige Optionen abgelehnt", bad == 9, bad)
+    # --- Kern: Wiederholung bei „kein Auslösen“ ---
+    NT = K.K2PrtouchError("No trigger on probe after full movement")
+
+    class RetryDescend(FakeDescend):
+        def __init__(self, line, fails, exc=NT, z=5.0):
+            FakeDescend.__init__(self, line)
+            self.fails, self.exc, self.z = fails, exc, z
+            self.lifts = []
+
+        def descend_until_trigger(self, gcmd, params):
+            if self.fails > 0:
+                self.fails -= 1
+                self.line.log.append("DESCEND")
+                self.calls.append(dict(params))
+                raise self.exc
+            FakeDescend.descend_until_trigger(self, gcmd, params)
+
+        def current_z(self):
+            return self.z
+
+        def lift_back(self, z, speed):
+            self.lifts.append((z, speed))
+
+    def lauf(retries, fails, command="PROBE", exc=NT, z=5.0,
+             fail_disarm=False):
+        core, line, _d, waits = make_core(
+            {"no_trigger_retries": retries})
+        if fail_disarm:
+            core.attach(FakeProbePres(line), FakeProbeStep(line, True))
+        desc = RetryDescend(line, fails, exc=exc, z=z)
+        core.descend = desc
+        msgs = []
+
+        class Log:
+            def respond_info(s, m):
+                msgs.append(m)
+        core.log = Log()
+        res, err = _run(core, FakeGcmd(command=command))
+        return res, err, desc, line, msgs
+
+    res, err, desc, line, msgs = lauf(1, 1)
+    check("(1201) 1 Fehlfahrt + 1 Wiederholung: zurück auf Z5, zweiter "
+          "kompletter Ablauf, Ergebnis da",
+          err is None and res == [0.0] and len(desc.calls) == 2
+          and desc.lifts == [(5.0, 5.0)]
+          and line.log.count("start_pres") == 2
+          and line.log.count("stop_pres1") == 2
+          and any("Wiederholung 1/1" in m for m in msgs),
+          (err, res, desc.lifts, msgs))
+    res, err, desc, line, msgs = lauf(1, 2)
+    check("(1201) zweite Fehlfahrt: Fehler bleibt, nur 1 Wiederholung",
+          err is not None and K.is_no_trigger_error(err)
+          and len(desc.calls) == 2 and len(desc.lifts) == 1, (err,))
+    res, err, desc, line, msgs = lauf(0, 1)
+    check("(1201) no_trigger_retries 0: keine Wiederholung (wie vorher)",
+          err is not None and len(desc.calls) == 1 and desc.lifts == [])
+    res, err, desc, line, msgs = lauf(1, 1, command="G28")
+    check("(1201) im G28 nie wiederholen",
+          err is not None and len(desc.calls) == 1 and desc.lifts == [])
+    res, err, desc, line, msgs = lauf(
+        1, 1, exc=K.K2PrtouchError("Timeout during endstop homing"))
+    check("(1201) anderer Fehler: keine Wiederholung",
+          err is not None and len(desc.calls) == 1 and desc.lifts == [])
+    res, err, desc, line, msgs = lauf(1, 1, z=None)
+    check("(1201) Z nicht referenziert: keine Wiederholung",
+          err is not None and len(desc.calls) == 1 and desc.lifts == [])
+    res, err, desc, line, msgs = lauf(1, 1, fail_disarm=True)
+    check("(1201) Entschärfen fehlgeschlagen: keine Wiederholung",
+          err is not None and len(desc.calls) == 1 and desc.lifts == [])
+    res, err, desc, line, msgs = lauf(2, 2)
+    check("(1201) 2 Wiederholungen erlaubt: dritte Fahrt löst aus",
+          err is None and res == [0.0] and len(desc.calls) == 3
+          and len(desc.lifts) == 2)
+    # --- Befehl KTWO_PRTOUCH_HOME_VERIFY ---
+    Res = collections.namedtuple("Res", "bed_x bed_y bed_z test_x test_y "
+                                        "test_z")
+
+    class TH:
+        def __init__(s, z=0.0, homed="xyz"):
+            s.pos = [175.0, 175.0, z, 0.0]
+            s.homed = homed
+            s.moves, s.setpos, s.waits = [], [], 0
+
+        def get_status(s, now):
+            return {"homed_axes": s.homed}
+
+        def get_position(s):
+            return list(s.pos)
+
+        def manual_move(s, coord, speed):
+            s.moves.append((list(coord), speed))
+            for i, c in enumerate(coord):
+                if c is not None:
+                    s.pos[i] = c
+
+        def wait_moves(s):
+            s.waits += 1
+
+        def set_position(s, pos, homing_axes=""):
+            s.setpos.append((list(pos), homing_axes))
+            s.pos = list(pos)
+
+    class Sess:
+        def __init__(s, th, werte, boom=None):
+            s.th, s.werte, s.boom = th, list(werte), boom
+            s.results, s.ended, s.runs = [], 0, 0
+
+        def run_probe(s, gcmd):
+            s.runs += 1
+            if s.boom is not None and s.runs == s.boom:
+                raise K.K2PrtouchError("Ruhetest nicht bestanden")
+            z = s.werte.pop(0)
+            s.th.pos[2] = z
+            s.results.append(Res(175.0, 175.0, z, 175.0, 175.0, z))
+
+        def pull_probed_results(s):
+            r, s.results = s.results, []
+            return r
+
+        def end_probe_session(s):
+            s.ended += 1
+
+    class PR:
+        def __init__(s, sess):
+            s.sess, s.started = sess, 0
+
+        def get_probe_params(s, gcmd=None):
+            return {"sample_retract_dist": 2.0, "lift_speed": 5.0}
+
+        def start_probe_session(s, gcmd):
+            s.started += 1
+            return s.sess
+
+    class GC:
+        def create_gcode_command(s, a, b, params):
+            return FakeGcmd(params, a)
+
+    class G:
+        class error(Exception):
+            pass
+
+        def __init__(s, **p):
+            s.p, s.infos = p, []
+
+        def get_int(s, k, d=None):
+            return int(s.p.get(k, d))
+
+        def respond_info(s, m):
+            s.infos.append(m)
+
+    class Reactor:
+        def monotonic(s):
+            return 1.0
+
+    def huelle(werte, z=0.0, homed="xyz", boom=None, probe=True, **opts):
+        base = {"allow_move": True, "home_verify_samples": 3}
+        base.update(opts)
+        th = TH(z, homed)
+        sess = Sess(th, werte, boom)
+        m = object.__new__(K.PrinterK2Prtouch)
+        m.cfg = K.parse_options(base)
+        m.probe = PR(sess) if probe else None
+        m.gcode, m.reactor = GC(), Reactor()
+        m.home_verify_last = None
+
+        class P:
+            def lookup_object(s, name):
+                assert name == "toolhead", name
+                return th
+        m.printer = P()
+        return m, th, sess
+
+    # a) drei übereinstimmende Proben, 2,5 µm tiefer als der Nullpunkt
+    m, th, sess = huelle([-0.0025, 0.0, -0.0025])
+    g = G()
+    m.cmd_home_verify(g)
+    check("(1201) Befehl: 3 Proben, Median −0,0025, Z um +0,0025 verschoben",
+          sess.runs == 3 and sess.ended == 1
+          and th.moves[0] == ([175.0, 175.0, 2.0], 5.0)
+          and len(th.moves) == 4 and len(th.setpos) == 1
+          and th.setpos[0][1] == ""
+          and abs(th.setpos[0][0][2] - 2.0) < 1e-9
+          and m.home_verify_last["status"] == "ok"
+          and abs(m.home_verify_last["median"] + 0.0025) < 1e-9
+          and any("G28-Z-Nachmessung: 3 Proben" in i for i in g.infos)
+          and not any("WARNUNG" in i for i in g.infos),
+          (th.moves, th.setpos, g.infos))
+    # b) G28 Z hatte 3 mm zu früh ausgelöst
+    m, th, sess = huelle([-3.0, -3.0025, -3.0])
+    g = G()
+    m.cmd_home_verify(g)
+    check("(1201) Befehl: Nullpunkt 3 mm zu hoch -> korrigiert + WARNUNG",
+          len(th.setpos) == 1 and abs(th.setpos[0][0][2] - 2.0) < 1e-9
+          and abs(m.home_verify_last["verschiebung"] - 3.0) < 1e-9
+          and any("WARNUNG" in i and "Nullpunkt zu hoch" in i
+                  for i in g.infos), (th.setpos, g.infos))
+    # c) eine Fehlauslösung unter den Proben fällt heraus
+    m, th, sess = huelle([0.9, 0.0, 0.0025, 0.0])
+    g = G()
+    m.cmd_home_verify(g)
+    check("(1201) Befehl: Ausreißer 0,9 verworfen, 4 Proben, Median 0",
+          sess.runs == 4 and m.home_verify_last["gruppe"]
+          == [0.0, 0.0, 0.0025] and m.home_verify_last["median"] == 0.0
+          and abs(th.setpos[0][0][2] - 2.0) < 1e-9, m.home_verify_last)
+    # d) keine Gruppe -> Fehler, Nullpunkt nicht verändert
+    m, th, sess = huelle([0.1 * i for i in range(10)])
+    g = G()
+    try:
+        m.cmd_home_verify(g)
+        ok = False
+    except G.error as exc:
+        ok = "NICHT bestätigt" in str(exc)
+    check("(1201) Befehl: keine Gruppe in 10 Proben -> Fehler, kein "
+          "set_position, Sitzung beendet",
+          ok and sess.runs == 10 and th.setpos == [] and sess.ended == 1
+          and m.home_verify_last["status"] == "keine_gruppe")
+    # e) aus / mode steps -> nur Meldung
+    for kw in ({"home_verify_samples": 0}, {"probe": False}):
+        m, th, sess = huelle([0.0, 0.0, 0.0], **kw)
+        g = G()
+        m.cmd_home_verify(g)
+        check("(1201) Befehl aus (%s): keine Bewegung" % sorted(kw),
+              sess.runs == 0 and th.moves == [] and th.setpos == []
+              and any("aus" in i for i in g.infos))
+    # f) Z nicht referenziert
+    m, th, sess = huelle([0.0, 0.0, 0.0], homed="xy")
+    try:
+        m.cmd_home_verify(G())
+        ok = False
+    except G.error:
+        ok = True
+    check("(1201) Befehl: ohne Z-Referenz Fehler, keine Bewegung",
+          ok and sess.runs == 0 and th.moves == [] and m.probe.started == 0)
+    # g) Trockenlauf
+    m, th, sess = huelle([0.0, 0.0, 0.0])
+    g = G(DRY_RUN=1)
+    m.cmd_home_verify(g)
+    check("(1201) Befehl: DRY_RUN ohne Sitzung/Bewegung",
+          m.probe.started == 0 and th.moves == []
+          and any("Trockenlauf" in i for i in g.infos))
+    # h) Fehler in einer Probe: Sitzung wird beendet, Fehler bleibt
+    m, th, sess = huelle([0.0, 0.0, 0.0], boom=2)
+    try:
+        m.cmd_home_verify(G())
+        ok = False
+    except K.K2PrtouchError:
+        ok = True
+    check("(1201) Befehl: Fehler in Probe 2 -> Sitzung beendet, kein "
+          "set_position",
+          ok and sess.ended == 1 and th.setpos == []
+          and m.home_verify_last["status"] == "fehler")
+    # i) Status für homing.cfg
+    m, th, sess = huelle([0.0, 0.0, 0.0])
+    m.controller = None
+
+    class Core:
+        def get_status(s):
+            return {}
+    m.probe.core = Core()
+    m.cmd_home_verify(G())
+    st = m.get_status()
+    check("(1201) Status für homing.cfg: home_verify.samples + letzte "
+          "Nachmessung",
+          st["home_verify"]["samples"] == 3
+          and st["home_verify"]["last"]["status"] == "ok", st["home_verify"])
+    m.probe = None
+    check("(1201) Status mode steps: samples 0 (Makro ruft nicht auf)",
+          m.get_status()["home_verify"]["samples"] == 0)
+    check("(1201) Befehlsname nach Upstream-Namensregel",
+          all(c.isupper() or c == "_" for c in "KTWO_PRTOUCH_HOME_VERIFY"))
+    # --- über die ECHTE Upstream-Kette (SampleAveragingHelper, GCodeCommand)
+    if not os.path.isdir(os.path.join(UPSTREAM_KLIPPY, "extras")):
+        print("SKIP (1201 upstream) lokale Upstream-Kopie fehlt")
+        return
+    # G28 Z hat 1,5 mm zu früh ausgelöst: echter Kontakt bei Z = -1,5
+    env = _integration_env({"home_verify_samples": "3"}, z_true=-1.5)
+    gc, th, rec = env["gcode"], env["th"], env["rec"]
+    core = env["obj"].probe.core
+    th.pos = [175.0, 175.0, 0.0, 0.0]
+    n0, p0 = core.arm_count, len(rec["probing"])
+    check("(1201 upstream) Befehl registriert",
+          "KTWO_PRTOUCH_HOME_VERIFY" in gc.cmds, str(sorted(gc.cmds)))
+    gc.cmds["KTWO_PRTOUCH_HOME_VERIFY"](gc.create_gcode_command(
+        "KTWO_PRTOUCH_HOME_VERIFY", "KTWO_PRTOUCH_HOME_VERIFY", {}))
+    fahrten = rec["probing"][p0:]
+    # Ziel = max(position_min -5 der Test-Config, Rückzugshöhe 2,0 - 8 mm)
+    check("(1201 upstream) 3 Proben über die Probe-Sitzung, je scharf/"
+          "entschärft, Fahrziel begrenzt (position_min bzw. 8 mm)",
+          core.arm_count - n0 == 3 and core.disarm_count == core.arm_count
+          and len(fahrten) == 3 and not core.armed
+          and abs(fahrten[0][0][2] - max(-5.0, 2.0 - 8.0)) < 1e-9
+          and all(f[1] == 5.0 for f in fahrten), str(fahrten))
+    check("(1201 upstream) Nullpunkt um +1,5 mm korrigiert (Z = Rückzug 2,0 "
+          "über dem Kontakt), WARNUNG gemeldet",
+          abs(th.pos[2] - 2.0) < 1e-9 and th.homed == "xyz"
+          and any("WARNUNG G28-Z-Nachmessung" in m
+                  and "Nullpunkt zu hoch" in m for m in gc.out),
+          (th.pos, gc.out[-1:]))
+    st = env["obj"].get_status()
+    check("(1201 upstream) Status home_verify",
+          st["home_verify"]["samples"] == 3
+          and st["home_verify"]["last"]["status"] == "ok"
+          and abs(st["home_verify"]["last"]["verschiebung"] - 1.5) < 1e-9,
+          st["home_verify"])
+    # Default (aus): Befehl da, aber keine Bewegung
+    env = _integration_env()
+    gc, th, rec = env["gcode"], env["th"], env["rec"]
+    p0, pos0 = len(rec["probing"]), list(th.pos)
+    gc.cmds["KTWO_PRTOUCH_HOME_VERIFY"](gc.create_gcode_command(
+        "KTWO_PRTOUCH_HOME_VERIFY", "KTWO_PRTOUCH_HOME_VERIFY", {}))
+    check("(1201 upstream) Default aus: keine Fahrt, nur Meldung",
+          len(rec["probing"]) == p0 and th.pos == pos0
+          and "aus" in gc.out[-1], gc.out[-1:])
+
+
+def test_1201_luefter_wartezeit():
+    """01.12.2026: zwei Antast-Sitzungen direkt hintereinander (G28 Z +
+    Nachmessung) – die zweite spart die Lüfter-Wartezeit; nach einer Pause
+    oder ohne Zeitquelle wird wie bisher gewartet."""
+    class F:
+        def __init__(s):
+            s.sets = []
+
+        def set_speed(s, v):
+            s.sets.append(v)
+
+    class HF:
+        def __init__(s):
+            s.fan_speed = s.last_speed = 1.0
+            s.fan = F()
+
+    def lauf(clock):
+        hf, pausen, t = HF(), [], [100.0]
+        fd = K.FanDamper(lambda: [("hf", hf)], 0.6, 8.0, pausen.append,
+                         clock=(lambda: t[0]) if clock else None)
+        return hf, pausen, t, fd
+
+    hf, pausen, t, fd = lauf(True)
+    fd.reduce()
+    check("(1201) Lüfter: erste Sitzung wartet 8 s", pausen == [8.0]
+          and hf.fan_speed == 0.6)
+    t[0] = 110.0
+    fd.restore()
+    t[0] = 110.005                       # gemessener Abstand am Gerät: 5 ms
+    fd.reduce()
+    check("(1201) Lüfter: Folgesitzung nach 5 ms ohne Wartezeit, trotzdem "
+          "gedrosselt", pausen == [8.0] and hf.fan_speed == 0.6
+          and hf.fan.sets[-1] == 0.6, (pausen, hf.fan.sets))
+    t[0] = 112.0
+    fd.restore()
+    t[0] = 112.0 + K.FanDamper.SETTLE_REUSE_S + 0.1
+    fd.reduce()
+    check("(1201) Lüfter: nach mehr als 0,5 s wieder volle Wartezeit",
+          pausen == [8.0, 8.0], pausen)
+    hf, pausen, t, fd = lauf(False)
+    fd.reduce()
+    fd.restore()
+    fd.reduce()
+    check("(1201) Lüfter: ohne Zeitquelle immer warten (wie bisher)",
+          pausen == [8.0, 8.0], pausen)
+
+
 def main():
     test_live_ring_read()
     test_swap_mechanism()
@@ -3847,6 +4262,8 @@ def main():
     test_1018_e2_hot_probe()
     test_1022_fan_damping()
     test_1113_antast_protokoll()
+    test_1201_home_verify()
+    test_1201_luefter_wartezeit()
     print("\n%d bestanden, %d fehlgeschlagen" % (len(PASS), len(FAIL)))
     if FAIL:
         print("FEHLER:", FAIL)

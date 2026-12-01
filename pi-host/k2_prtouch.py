@@ -813,6 +813,41 @@ def parse_options(opts):
     if not 0 <= cfg["rest_retries"] <= 5:
         raise ValueError("rest_retries muss in [0, 5] sein: %r"
                          % (o.get("rest_retries"),))
+    # G28-Z-Nachmessung mit Mehrfachprobe + Wiederholung bei „kein
+    # Auslösen“ (01.12.2026, Fremdabgleich Jacob10383 Teil C; beide Default
+    # AUS = Verhalten wie vorher, nur mode: probe):
+    cfg["home_verify_samples"] = _int("home_verify_samples", 0)
+    if cfg["home_verify_samples"] != 0 and not (
+            2 <= cfg["home_verify_samples"] <= HOME_VERIFY_SAMPLES_MAX):
+        raise ValueError("home_verify_samples muss 0 (aus) oder 2..%d sein: "
+                         "%r" % (HOME_VERIFY_SAMPLES_MAX,
+                                 o.get("home_verify_samples")))
+    cfg["home_verify_max_touches"] = _int(
+        "home_verify_max_touches",
+        max(HOME_VERIFY_TOUCHES_DEFAULT, cfg["home_verify_samples"]))
+    if not (max(1, cfg["home_verify_samples"])
+            <= cfg["home_verify_max_touches"] <= HOME_VERIFY_TOUCHES_MAX):
+        raise ValueError("home_verify_max_touches muss in [home_verify_"
+                         "samples, %d] sein: %r"
+                         % (HOME_VERIFY_TOUCHES_MAX,
+                            o.get("home_verify_max_touches")))
+    cfg["home_verify_max_noisy"] = _int("home_verify_max_noisy",
+                                        HOME_VERIFY_NOISY_DEFAULT)
+    if not 0 <= cfg["home_verify_max_noisy"] <= HOME_VERIFY_TOUCHES_MAX:
+        raise ValueError("home_verify_max_noisy muss in [0, %d] sein: %r"
+                         % (HOME_VERIFY_TOUCHES_MAX,
+                            o.get("home_verify_max_noisy")))
+    cfg["home_verify_range"] = _float("home_verify_range",
+                                      HOME_VERIFY_RANGE_DEFAULT)
+    if not 0.0 < cfg["home_verify_range"] <= HOME_VERIFY_RANGE_MAX + 1e-12:
+        raise ValueError("home_verify_range muss in (0, %.2f] mm sein: %r"
+                         % (HOME_VERIFY_RANGE_MAX,
+                            o.get("home_verify_range")))
+    cfg["no_trigger_retries"] = _int("no_trigger_retries", 0)
+    if not 0 <= cfg["no_trigger_retries"] <= NO_TRIGGER_RETRIES_MAX:
+        raise ValueError("no_trigger_retries muss in [0, %d] sein: %r"
+                         % (NO_TRIGGER_RETRIES_MAX,
+                            o.get("no_trigger_retries")))
     cfg["rest_min_consec"] = _int("rest_min_consec", 2)
     # Host-Kontaktkriterium (nur mode steps), Default = bisheriges Verhalten.
     cfg["contact_criterion"] = (_str("contact_criterion", "window")
@@ -1168,6 +1203,9 @@ def parse_klipper_config(config):
               "max_travel_mm", "z_lift_mm", "probe_timeout_s",
               "contact_thresh", "emergency_thresh", "rest_max_dif",
               "rest_max_dif_probe", "rest_retries",
+              "home_verify_samples", "home_verify_max_touches",
+              "home_verify_max_noisy", "home_verify_range",
+              "no_trigger_retries",
               "main_mcu", "nozzle_mcu", "pres_idx", "pres_swap_pin",
               "step_swap_pin", "pres_cs0_pin", "pres_clk_pin", "pres_sdo_pin",
               "pres_clk_sdo_swap", "cfg_regs", "acq_tick", "aqc_tick",
@@ -1769,16 +1807,36 @@ class FanDamper:
     errechnete Wert (= fan_speed, solange heiß) ändert – deshalb wird
     fan_speed selbst abgesenkt und ein laufender Lüfter sofort gedrosselt.
     restore() stellt fan_speed zurück; den Rest erledigt der Timer (≤ 1 s).
+
+    clock (01.12.2026, optional): Zeitquelle in Sekunden. Beginnt die nächste
+    Sitzung höchstens SETTLE_REUSE_S nach dem Ende der vorigen, entfällt die
+    Wartezeit settle_s – der Lüfter hatte keine Zeit hochzulaufen. Anlass:
+    G28 Z und die G28-Z-Nachmessung sind zwei Sitzungen direkt
+    hintereinander (gemessen 5 ms Abstand), die zweite wartete unnötig noch
+    einmal 8 s. Ohne clock wie bisher immer warten.
     """
 
-    def __init__(self, get_fans, speed, settle_s, pause, info=None):
+    SETTLE_REUSE_S = 0.5
+
+    def __init__(self, get_fans, speed, settle_s, pause, info=None,
+                 clock=None):
         self.get_fans = get_fans
         self.speed = float(speed)
         self.settle_s = float(settle_s)
         self.pause = pause
         self.info = info
+        self.clock = clock
         self.saved = []  # [(name, heater_fan, fan_speed vorher)]
         self.active = False
+        self.last_restore_t = None  # Ende der letzten Sitzung (clock)
+
+    def _now(self):
+        if self.clock is None:
+            return None
+        try:
+            return float(self.clock())
+        except Exception:
+            return None
 
     def _say(self, msg):
         if self.info is not None:
@@ -1803,9 +1861,15 @@ class FanDamper:
                 hf.fan.set_speed(new)
                 slowed.append("%s %.2f → %.2f" % (name, old, new))
         if slowed:
+            now, last = self._now(), self.last_restore_t
+            frisch = (now is not None and last is not None
+                      and 0.0 <= now - last <= self.SETTLE_REUSE_S)
             self._say("[k2_prtouch] Lüfterdämpfung beim Antasten: %s (Stock "
-                      "DISTUURB_CTL)" % ", ".join(slowed))
-            if self.settle_s > 0.0:
+                      "DISTUURB_CTL)%s" % (
+                          ", ".join(slowed),
+                          " – ohne Wartezeit, vorige Sitzung endete vor "
+                          "%.2f s" % (now - last) if frisch else ""))
+            if self.settle_s > 0.0 and not frisch:
                 self.pause(self.settle_s)
         return slowed
 
@@ -1820,6 +1884,7 @@ class FanDamper:
                 hf.fan.set_speed(old)
         self.saved = []
         self.active = False
+        self.last_restore_t = self._now()
 
 
 def check_emergency(pres_datas, baseline0, cfg):
@@ -2766,6 +2831,83 @@ def compute_probe_target_z(cur_z, z_min, max_travel, is_homing):
 # Nur Meldung, KEIN Abbruch (Verhalten unverändert).
 HOME_CHECK_TOL_MM = 0.3  # ANNAHME: Nachgeben Düse/Bett bei Kontakt << 0,1 mm
 
+# ---------------------------------------------------------------------
+# G28-Z-Nachmessung mit Mehrfachprobe + Wiederholung bei „kein Auslösen“
+# (01.12.2026; Vorlage Fremd-Firmware Jacob10383/k2-plus-custom-firmware, deren
+# extras/prtouch.py: _best_subset / _multi_sample_probe_z /
+# _establish_nozzle_z_zero / probing_move – dort nur Quellcode, kein
+# Gerätebeleg. Hier neu geschrieben, kein Fremdcode kopiert.)
+# ---------------------------------------------------------------------
+# Anlass wie oben: ein G28 Z, das VOR dem Bettkontakt auslöst, setzt den
+# Nullpunkt zu hoch. Die Gegenprüfung meldet das nur. Die Nachmessung tastet
+# nach dem G28 Z an derselben Stelle mehrfach an, nimmt die engste Gruppe
+# von home_verify_samples Proben (Spanne <= home_verify_range) und legt den
+# Z-Nullpunkt auf deren Median. Eine einzelne Fehlauslösung fällt als
+# Ausreißer aus der Gruppe. Findet sich keine Gruppe, gibt es einen Fehler
+# (kein stilles Weiterarbeiten mit unbestätigtem Nullpunkt).
+# Gemessene Streuung am Gerät (22.10.2026, PROBE_ACCURACY 10× bei 140 °C):
+# Spanne 0,005 mm, Standardabweichung 0,0015 mm -> Default 0,010 mm.
+HOME_VERIFY_SAMPLES_MAX = 5
+HOME_VERIFY_TOUCHES_DEFAULT = 10
+HOME_VERIFY_TOUCHES_MAX = 15
+HOME_VERIFY_NOISY_DEFAULT = 3
+HOME_VERIFY_RANGE_DEFAULT = 0.010
+HOME_VERIFY_RANGE_MAX = 0.1
+NO_TRIGGER_RETRIES_MAX = 2
+# Upstream homing.py: "No trigger on %s after full movement"
+NO_TRIGGER_TEXT = ("No trigger on ", "after full movement")
+
+
+def is_no_trigger_error(exc):
+    """True, wenn exc die Upstream-Meldung „No trigger on … after full
+    movement“ trägt (Fahrt zu Ende, Endstop nie ausgelöst)."""
+    txt = str(exc)
+    return NO_TRIGGER_TEXT[0] in txt and NO_TRIGGER_TEXT[1] in txt
+
+
+def best_subset(values, size):
+    """Engste Gruppe von ``size`` Werten aus ``values`` (kleinste Spanne;
+    bei Gleichstand die niedrigere) oder None, wenn zu wenige Werte."""
+    size = int(size)
+    vals = sorted(float(v) for v in values)
+    if size < 1 or len(vals) < size:
+        return None
+    start = min(range(len(vals) - size + 1),
+                key=lambda i: (vals[i + size - 1] - vals[i], i))
+    return vals[start:start + size]
+
+
+def home_verify_group(collected, samples, max_noisy, max_range):
+    """Auswertung nach jeder Probe: betrachtet die letzten samples +
+    max_noisy Proben, gibt die engste Gruppe zurück, wenn ihre Spanne
+    <= max_range ist, sonst None."""
+    window = list(collected)[-(int(samples) + int(max_noisy)):]
+    best = best_subset(window, samples)
+    if best is None or best[-1] - best[0] > float(max_range) + 1e-9:
+        return None
+    return best
+
+
+def home_verify_result(best, position_endstop):
+    """(Median der Gruppe, Verschiebung). Verschiebung = Median −
+    position_endstop: negativ = Bett liegt tiefer als der Nullpunkt des
+    G28 Z (Nullpunkt war zu hoch), positiv = Nullpunkt war zu tief."""
+    med = float(statistics.median(best))
+    return med, med - float(position_endstop)
+
+
+def format_home_verify(collected, best, med, shift, tol=HOME_CHECK_TOL_MM):
+    """Meldetext der Nachmessung (Konsole + klippy.log)."""
+    txt = ("G28-Z-Nachmessung: %d Proben, Gruppe von %d innerhalb %.4f mm, "
+           "Median %+.4f -> Z-Nullpunkt um %+.4f mm verschoben"
+           % (len(collected), len(best), best[-1] - best[0], med, -shift))
+    if abs(shift) > tol:
+        txt = ("WARNUNG %s. Das G28 Z lag um %.3f mm daneben (%s) – "
+               "Verdacht Fehlauslösung des Kraftsensors; korrigiert."
+               % (txt, abs(shift),
+                  "Nullpunkt zu hoch" if shift < 0 else "Nullpunkt zu tief"))
+    return txt
+
 
 def descent_travel_mm(before, after):
     """Fahrweg je Z-Stepper [mm] aus Schrittlagen {name: mm} vor/nach.
@@ -3158,6 +3300,61 @@ class K2PrtouchProbeCore:
         return self
 
     def run_probe(self, gcmd):
+        """Eine Antastung; mit no_trigger_retries > 0 wird sie nach „No
+        trigger … after full movement“ wiederholt (01.12.2026): zurück auf
+        die Ausgangshöhe, dann der komplette Ablauf neu (Signalweg-Test,
+        Ruhetest, Scharfschalten, Fahrt). Nie im G28 (ein Fehler dort
+        schaltet die Motoren ab), nur nach sauberem Entschärfen und nur,
+        wenn der Fahrhelfer die Ausgangshöhe kennt. ACHTUNG: war der Kontakt
+        da und der Sensor hat nicht ausgelöst, drückt die Düse ein zweites
+        Mal bis zur Wegbegrenzung (probe_max_travel_mm)."""
+        retries = int(self.cfg.get("no_trigger_retries", 0) or 0)
+        attempt = 0
+        while True:
+            z0 = self._retry_start_z(gcmd) if retries > attempt else None
+            try:
+                return self._run_probe_once(gcmd)
+            except Exception as exc:
+                if z0 is None or not self._no_trigger_retry(
+                        gcmd, exc, attempt, retries, z0):
+                    raise
+            attempt += 1
+
+    def _retry_start_z(self, gcmd):
+        try:
+            if gcmd.get_command() == "G28":
+                return None
+            fn = getattr(self.descend, "current_z", None)
+            z = None if fn is None else fn()
+            return None if z is None else float(z)
+        except Exception:
+            return None
+
+    def _no_trigger_retry(self, gcmd, exc, attempt, retries, z0):
+        """True = zurück auf z0 gefahren, Wiederholung erlaubt."""
+        if attempt >= retries or not is_no_trigger_error(exc):
+            return False
+        if self.armed or (self.last or {}).get("disarm_errors"):
+            return False
+        lift = getattr(self.descend, "lift_back", None)
+        if lift is None:
+            return False
+        try:
+            speed = float(self.get_params(gcmd).get("lift_speed") or 0.0)
+            if speed <= 0.0:
+                return False
+            self._info("[k2_prtouch] keine Auslösung – zurück auf Z=%.3f, "
+                       "Wiederholung %d/%d (no_trigger_retries)"
+                       % (z0, attempt + 1, retries))
+            lift(z0, speed)
+            self.wait_moves()
+        except Exception as lift_exc:
+            self._info("[k2_prtouch] Wiederholung nicht möglich (%s)"
+                       % (lift_exc,))
+            return False
+        return True
+
+    def _run_probe_once(self, gcmd):
         # Sofort-Abbruch: nur außerhalb von G28 (ein Fehler in G28 schaltet
         # die Motoren ab -> Bett sackt ab); VOR jeder Bewegung.
         if self.abort_check is not None and gcmd.get_command() != "G28":
@@ -3785,6 +3982,20 @@ class K2DescendHelper:
         self.results.append(self.manual_probe.create_probe_result(ppos,
                                                                   offsets))
 
+    # --- für die Wiederholung bei „kein Auslösen“ (Kern) -----------------
+    def current_z(self):
+        """Aktuelle Z-Lage; None, wenn Z nicht referenziert ist."""
+        toolhead = self.printer.lookup_object("toolhead")
+        now = self.printer.get_reactor().monotonic()
+        if "z" not in toolhead.get_status(now)["homed_axes"]:
+            return None
+        return float(toolhead.get_position()[2])
+
+    def lift_back(self, z, speed):
+        toolhead = self.printer.lookup_object("toolhead")
+        toolhead.manual_move([None, None, float(z)], float(speed))
+        toolhead.wait_moves()
+
     # --- Antast-Protokoll (nur messen/melden, nie bewegen) ---------------
     def _z_abs(self):
         """{stepper: Schrittlage [mm]} der Z-Stepper (aktuelle Soll-Lage)."""
@@ -3930,7 +4141,7 @@ class K2PrtouchPrinterProbe:
             self.core.fan_damper = FanDamper(
                 self._hotend_fans, cfg["fan_damping_speed"],
                 cfg["fan_damping_settle_s"], self._pause,
-                info=gcode.respond_info)
+                info=gcode.respond_info, clock=self.reactor.monotonic)
         self.mcu_probe = K2PrtouchEndstopWrapper(self.mcu_endstop, self.core)
         self.core.descend = K2DescendHelper(
             config, self.mcu_probe, self.probe_offsets, cfg, probe_mod,
@@ -4012,6 +4223,7 @@ class PrinterK2Prtouch:
         self.pres_mcu = self.step_mcu = None
         self.controller = None
         self.probe = None
+        self.home_verify_last = None  # letzte G28-Z-Nachmessung (Status)
         self._pin_nums = {}
         # Sensor-Selbsttest (pres_check, Default AUS): oid_estp wird in der
         # Config-Phase über die Klipper-API ermittelt, apax_check bei connect.
@@ -4046,7 +4258,11 @@ class PrinterK2Prtouch:
                  "Sync-/Versionscheck ohne Bewegung"),
                 ("KTWO_PRTOUCH_READ", self.cmd_read,
                  "Sensor lesen ohne Bewegung"),
-                ("KTWO_PRTOUCH_STATUS", self.cmd_status, "Letzter Status")]
+                ("KTWO_PRTOUCH_STATUS", self.cmd_status, "Letzter Status"),
+                ("KTWO_PRTOUCH_HOME_VERIFY", self.cmd_home_verify,
+                 "G28-Z-Nachmessung: Mehrfachprobe an Ort und Stelle, "
+                 "Z-Nullpunkt auf den Median (home_verify_samples) "
+                 "[DRY_RUN=1]")]
         if self.cfg["pres_check"]:
             # Nur mit pres_check: True (Default False -> Befehl fehlt, alles
             # exakt wie vorher).
@@ -4257,6 +4473,11 @@ class PrinterK2Prtouch:
         if self.cfg.get("pres_check"):  # nur dann – sonst exakt wie vorher
             base["pres_check"] = (self.apax_check.get_status()
                                   if self.apax_check is not None else None)
+        # G28-Z-Nachmessung: homing.cfg fragt .home_verify.samples ab
+        base["home_verify"] = {
+            "samples": (int(self.cfg.get("home_verify_samples", 0) or 0)
+                        if self.probe is not None else 0),
+            "last": getattr(self, "home_verify_last", None)}
         return base
 
     # --- G-Code-Helfer ---
@@ -4325,6 +4546,88 @@ class PrinterK2Prtouch:
             if self.cfg.get("shutdown_on_failure"):
                 raise gcmd.error(msg) if hasattr(gcmd, "error") \
                     else RuntimeError(msg)
+
+    def cmd_home_verify(self, gcmd):
+        """G28-Z-Nachmessung (01.12.2026, s. home_verify_group): direkt nach
+        G28 Z an Ort und Stelle mehrfach antasten und den Z-Nullpunkt auf
+        den Median der engsten Gruppe legen. Nur mode: probe und
+        home_verify_samples >= 2, sonst nur eine Meldung. Jede Probe läuft
+        über die normale Probe-Sitzung (Signalweg-/Ruhetest, Wegbegrenzung
+        probe_max_travel_mm, Lüfterdämpfung). Verschoben wird nur die
+        Z-Koordinate (toolhead.set_position ohne homing_axes: Referenz-
+        zustand und Fahrgrenzen bleiben). Ohne Gruppe: Fehler."""
+        n = int(self.cfg.get("home_verify_samples", 0) or 0)
+        if self.probe is None or n < 2:
+            gcmd.respond_info("[k2_prtouch] G28-Z-Nachmessung aus "
+                              "(home_verify_samples: 0 oder mode: steps)")
+            return
+        max_touches = int(self.cfg["home_verify_max_touches"])
+        max_noisy = int(self.cfg["home_verify_max_noisy"])
+        rng = float(self.cfg["home_verify_range"])
+        toolhead = self.printer.lookup_object("toolhead")
+        if "z" not in toolhead.get_status(
+                self.reactor.monotonic())["homed_axes"]:
+            raise gcmd.error("[k2_prtouch] G28-Z-Nachmessung: Z ist nicht "
+                             "referenziert – erst G28 Z. Keine Bewegung.")
+        fo = self.gcode.create_gcode_command(
+            "KTWO_PRTOUCH_HOME_VERIFY", "KTWO_PRTOUCH_HOME_VERIFY",
+            {"SAMPLES": "1"})
+        params = self.probe.get_probe_params(fo)
+        retract = float(params["sample_retract_dist"])
+        lift = float(params["lift_speed"])
+        if self._dry(gcmd):
+            gcmd.respond_info(
+                "[k2_prtouch] G28-Z-Nachmessung Trockenlauf (keine "
+                "Bewegung): bis %d Proben, Gruppe von %d innerhalb %.4f mm, "
+                "Rückzug %.1f mm" % (max_touches, n, rng, retract))
+            return
+        pos = toolhead.get_position()
+        xy = list(pos[:2])
+        collected = []
+        best = None
+        session = self.probe.start_probe_session(fo)
+        try:
+            if pos[2] < retract:   # nach G28 Z steht die Düse am Kontakt
+                toolhead.manual_move(xy + [retract], lift)
+            while len(collected) < max_touches:
+                session.run_probe(fo)
+                res = session.pull_probed_results()[-1]
+                collected.append(float(res.test_z))
+                best = home_verify_group(collected, n, max_noisy, rng)
+                z = toolhead.get_position()[2]
+                toolhead.manual_move(xy + [z + retract], lift)
+                if best is not None:
+                    break
+        except BaseException as exc:
+            self.home_verify_last = {"status": "fehler", "error": str(exc),
+                                     "proben": list(collected)}
+            try:
+                session.end_probe_session()
+            except Exception:
+                logging.exception("k2_prtouch: Sitzungsende nach Fehler")
+            raise
+        session.end_probe_session()
+        werte = ", ".join("%+.4f" % v for v in collected)
+        if best is None:
+            self.home_verify_last = {"status": "keine_gruppe",
+                                     "proben": list(collected)}
+            logging.info("[k2_prtouch] G28-Z-Nachmessung ohne Gruppe: %s",
+                         werte)
+            raise gcmd.error(
+                "[k2_prtouch] G28-Z-Nachmessung: unter %d Proben keine %d "
+                "innerhalb %.4f mm (Werte %s). Z-Nullpunkt NICHT bestätigt "
+                "– G28 Z wiederholen." % (len(collected), n, rng, werte))
+        med, shift = home_verify_result(best, self.cfg["position_endstop"])
+        toolhead.wait_moves()
+        pos = toolhead.get_position()
+        pos[2] -= shift
+        toolhead.set_position(pos)
+        txt = format_home_verify(collected, best, med, shift)
+        logging.info("[k2_prtouch] %s (Proben %s)", txt, werte)
+        gcmd.respond_info("[k2_prtouch] %s" % txt)
+        self.home_verify_last = {"status": "ok", "proben": list(collected),
+                                 "gruppe": list(best), "median": med,
+                                 "verschiebung": -shift}
 
     def cmd_home_z(self, gcmd):
         """Z-Homing Bettmitte + SET_KINEMATIC_POSITION (ANNAHME API)."""

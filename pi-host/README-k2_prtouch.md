@@ -845,6 +845,46 @@ Option aus (Temperatur nicht gelesen).
 Stand: 16.10.2026. Ergebnis: `k2_prtouch.py`, `test_k2_prtouch.py`.
 Ohne Druckerzugriff analysiert, entworfen und mit Fakes getestet.
 
+### B.7 G28-Z-Nachmessung mit Mehrfachprobe und Wiederholung bei „kein Auslösen“ (01.12.2026)
+
+Anlass: 26.10., 11.11. und 13.11.2026 löste das heiße G28 Z vermutlich vor dem Bettkontakt aus; der Nullpunkt lag
+≥ 3 mm zu hoch und der folgende Z-Ausgleich endete mit „No trigger on probe after full movement“. Die Gegenprüfung vom
+13.11. (Versuch 2 muss `homing_retract_dist` fahren) meldet das nur. Vorlage für die Abhilfe ist die Fremdquelle
+Jacob10383/k2-plus-custom-firmware (`PRTOUCH_HOME`); der Code hier ist neu geschrieben.
+Stand 01.12.2026. Erster Lauf am Gerät 01.12.2026 (G28 kalt 1×, G28 Z bei 140 °C 5×, Z_TILT_ADJUST): ohne Fehler. Kalt: 3 Proben innerhalb 0,0025 mm, Korrektur 0,005 mm, 7 s. Heiß direkt nach dem Aufheizen: 6 Proben (Werte wanderten von −0,030 auf −0,075 mm, dann stabil), Korrektur 0,075 mm; die vier folgenden Läufe je 3 Proben, Korrektur 0,0075 / 0,0025 / 0 / 0 mm, je rund 14 s.
+
+**Nachmessung** (`home_verify_samples`, Default **0** = aus; `config-pi/printer.cfg` setzt 3):
+- `homing.cfg` ruft nach jedem `G28 Z` den Befehl `KTWO_PRTOUCH_HOME_VERIFY` auf, wenn `home_verify_samples >= 2`.
+- Die Düse hebt auf `sample_retract_dist` (2 mm) und tastet an Ort und Stelle wiederholt an. Jede Probe läuft über die
+  normale Probe-Sitzung: Signalweg-Test, Ruhetest, Lüfterdämpfung, Wegbegrenzung `probe_max_travel_mm`.
+- Nach jeder Probe wird unter den letzten `home_verify_samples + home_verify_max_noisy` Proben (Default 3 + 3) die
+  engste Gruppe von `home_verify_samples` gesucht. Liegt ihre Spanne innerhalb `home_verify_range` (Default 0,010 mm),
+  ist die Nachmessung fertig. Höchstens `home_verify_max_touches` Proben (Default 10).
+- Der Z-Nullpunkt wird auf den Median der Gruppe gelegt (`toolhead.set_position` nur für Z, ohne `homing_axes`:
+  Referenzzustand und Fahrgrenzen bleiben). Eine einzelne Fehlauslösung fällt als Ausreißer aus der Gruppe.
+- Weicht der Median um mehr als 0,3 mm vom Nullpunkt des G28 Z ab, steht „WARNUNG … Nullpunkt zu hoch/zu tief …
+  korrigiert“ in Konsole und Log.
+- Ohne Gruppe: Fehler „Z-Nullpunkt NICHT bestätigt – G28 Z wiederholen“, `G28` bricht ab. Z bleibt referenziert
+  (wie bisher nach einem unbestätigten G28 Z), die Düse steht 2 mm über der letzten Kontakthöhe.
+- Status: `printer.k2_prtouch.home_verify` (`samples`, `last` mit Proben, Gruppe, Median, Verschiebung).
+- `KTWO_PRTOUCH_HOME_VERIFY DRY_RUN=1` zeigt nur den Plan.
+- Zeit (gemessen 01.12.2026): rund 6,5 bis 7 s je G28 Z, kalt wie heiß (3 Proben à 1,9 s + Abschluss; eine
+  Ruhetest-Wiederholung kostet 0,6 s). Die Lüfter-Wartezeit `fan_damping_settle_s` fällt für die Nachmessung weg, weil sie
+  höchstens 0,5 s nach dem G28 Z beginnt (`FanDamper.SETTLE_REUSE_S`); vorher dauerte sie heiß 14 s.
+
+**Wiederholung** (`no_trigger_retries`, Default **0** = aus, höchstens 2; `config-pi/printer.cfg` setzt 1):
+- Gilt für jede Antastung außerhalb von G28 (Z-Ausgleich, Netz, PROBE, Nachmessung). Im G28 nie, weil ein Fehler dort
+  die Motoren abschaltet.
+- Nach „No trigger on probe after full movement“ fährt Z zurück auf die Ausgangshöhe, dann läuft der komplette Ablauf
+  neu (Signalweg-Test, Ruhetest, Scharfschalten, Fahrt).
+- Nur wenn das Entschärfen sauber war und Z referenziert ist.
+- Grenze der Abhilfe: Lag der Nullpunkt mehrere mm zu hoch, scheitert auch die Wiederholung; dagegen wirkt die
+  Nachmessung. **Risiko:** War der Kontakt da und der Sensor hat nicht ausgelöst, drückt die Düse ein zweites Mal bis zur
+  Wegbegrenzung (8 mm ab Starthöhe).
+
+Tests: `test_1201_home_verify` (reine Funktionen, Optionen, Kern, Befehl mit Attrappen, echte Upstream-Kette) und
+`test_1201_luefter_wartezeit`.
+
 ## 0. Einordnung
 
 Der eingebaute Kraftsensor (Düse als Taster, PrTouch v3) wird mit der
