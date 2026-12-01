@@ -62,6 +62,15 @@
   RFID-vender-Feldlayout) nur als Fakten mit Quellenangabe übernommen; keine Texte, Fotos oder Dumps, keine
   Seriennummern.
 
+- `Jacob10383/k2-plus-custom-firmware` (<https://github.com/Jacob10383/k2-plus-custom-firmware>, Ersatz-Firmware für
+  das Original-Mainboard; Klipper-Module mit GPLv3-Vermerk je Datei): nur als Vergleichsquelle gelesen (Stand
+  27.11.2026). **Kein Code übernommen**; nach dem Vorbild einzelner Abläufe neu geschrieben:
+  - Mehrfachprobe beim Z-Homing mit Median der engsten Gruppe (`KTWO_PRTOUCH_HOME_VERIFY`, `home_verify_*`) und
+    Wiederholung nach „No trigger … after full movement“ (`no_trigger_retries`) in `k2_prtouch.py`,
+  - Meldung, wenn der Extruder-Motor die Werkswerte der Achsen-Firmware trägt (`k2_motor_init.py`, nur Warnung),
+  - Namen der Pufferwerte des Befehls 0x05 als Deutung (`nachbau/box.py`).
+  Die dortigen Aussagen sind Quellcode ohne Mitschnitte; wo sie eigenen Messungen widersprechen, gelten die eigenen.
+
 ## Nicht enthalten
 
 Keine Creality-Firmware-Images, keine MCU-Dictionaries, keine Materialdatenbank (`material_database.json`), keine

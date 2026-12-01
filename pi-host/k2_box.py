@@ -2126,6 +2126,9 @@ def parse_options(opts):
     - box_addr (Default 1), allow_write (Default False),
       shutdown_on_failure (Default False), auto_init (Default True),
       poll_interval (Default 4.0 s).
+    - reconnect_preload (Default False): nach dem Start und nach jeder
+      Wiederanmeldung der Box 0x0d [0f 01] (im Druck [0f 00]) senden wie
+      Stock (NACHTRAG N5); nur mit allow_write. Am Gerät noch nicht erprobt.
     - Filamentwechsel: allow_move (Default False – Bewegung/Heizen),
       pause_on_failure (Default True), filament_sensor (Default
       "filament_sensor"), cut_sensor (Default leer) und alle Stock-[box]-
@@ -2190,6 +2193,9 @@ def parse_options(opts):
         "shutdown_on_failure": _bool("shutdown_on_failure", False),
         "auto_init": _bool("auto_init", True),
         "poll_interval": _float("poll_interval", POLL_INTERVAL_DEFAULT),
+        # N5 (01.12.2026): Preload-Freigabe nach Start/Wiederanmeldung neu
+        # senden wie Stock – Default False = bisheriges Verhalten
+        "reconnect_preload": _bool("reconnect_preload", False),
         # Filamentwechsel (Ergänzung 16.10.2026)
         "allow_move": _bool("allow_move", False),
         "pause_on_failure": _bool("pause_on_failure", True),
@@ -2404,7 +2410,7 @@ def parse_klipper_config(config):
     for k in keys:
         opts[k.lower()] = _g(k, "")
     for k in (("box_addr", "allow_write", "shutdown_on_failure", "auto_init",
-               "poll_interval", "allow_move", "pause_on_failure",
+               "poll_interval", "reconnect_preload", "allow_move", "pause_on_failure",
                "filament_sensor", "cut_sensor", "runout_refill",
                "runout_require_color", "runout_resume",
                "resume_redo_change", "runout_resume_load", "material_database", "flush_mode",
@@ -2867,9 +2873,10 @@ class K2BoxController:
     def do_preload(self, slot, op, timeout=None, dry_run=False, guard=None):
         """0x0d [Maske][op] (op 0-3, Beleg CFS-Schnittstellen-Untersuchung).
         ANMERKUNG N5: Stock sendet nach jedem
-        (Re-)Connect 0x0d [0f 01]/[0f 00] (preloading_en) – hier bewusst
-        NICHT (offener Gerätetest: Auto-Preload nach Box-Reset ohne Host-
-        [0f 01]?).
+        (Re-)Connect 0x0d [0f 01]/[0f 00] (preloading_en) – hier NICHT;
+        seit 01.12.2026 gibt es dafür do_reconnect_preload (Config
+        reconnect_preload, Default False). Offener Gerätetest: Auto-Preload
+        nach Box-Reset ohne Host-[0f 01]?
 
         op 2/3: Antwort erst nach dem Vorgang → langer Timeout
         (preload_force_timeout) + retries=0 (kein Burst).
@@ -2901,6 +2908,42 @@ class K2BoxController:
         raw = self.action.communication_set_pre_loading(mask, op,
                                                        timeout=timeout)
         return {"status": "ok", "slot": letter, "op": op, "raw": bytes(raw)}
+
+    # --- N5: Preload-Freigabe nach (Re-)Connect (01.12.2026) ----------------
+    def do_reconnect_preload(self):
+        """Wie Stock nach jeder erkannten Box die Preload-Freigabe neu senden
+        (Anmerkung N5, Analyse des Stock-Hosts; die
+        Fremdquelle Jacob10383 sendet ihre Einlese-Richtlinie ebenfalls nach
+        jedem Start und Reconnect neu): 0x0d [0f 01], im Druck (print_hold) 0x0d [0f 00]. Maske
+        fest MASK_ALL (NACHTRAG N2). Das 0x0f-Paar wird hier NICHT gesendet.
+
+        Nur mit Config reconnect_preload: True (Default False -> nichts
+        gesendet, Verhalten wie bisher) UND allow_write; nie während eines
+        Box-Vorgangs (busy). Welchen Standardwert die Box nach einem Reset
+        hat, ist unbelegt (offener Gerätetest).
+
+        Rückgabe dict: status "aus" (Schalter/allow_write), "busy",
+        "gesperrt" (grund) oder "ok" (plan). Bus-Fehler werden geworfen."""
+        if not self.cfg.get("reconnect_preload") \
+                or not self.cfg.get("allow_write"):
+            return {"status": "aus"}
+        if self.busy:
+            return {"status": "busy", "grund": "Box-Vorgang läuft"}
+        op = PRELOAD_DISABLE if self.print_hold else PRELOAD_ENABLE
+        mask = MASK_ALL
+        plan = "0x0d [%02x %02x]" % (mask, op)
+        try:
+            self._check_write_block(
+                "Preload-Freigabe nach (Re-)Connect",
+                [(_BOX.FUNC_SET_PRE_LOADING, (mask, op))])
+            why = preload_block_reason(op, mask, None, True, force=True)
+            if why or not mask:
+                raise PermissionError(why or "Maske 0")
+            check_not_forbidden(_BOX.FUNC_SET_PRE_LOADING)
+        except PermissionError as exc:
+            return {"status": "gesperrt", "grund": str(exc), "plan": plan}
+        self.action.communication_set_pre_loading(mask, op)
+        return {"status": "ok", "plan": plan, "op": op}
 
     # --- Druckweiter Box-Zustand (A2, 18.10.2026) ---------------------------
     def do_print_state(self, start):
@@ -4123,6 +4166,8 @@ class PrinterK2Box:
                                 "FIRMWARE_RESTART)" % (res.get("log"),))
         else:
             self.konsole.info("Auto-Addr: %s" % (res,))
+            if status == "ready":
+                self._reconnect_preload(ctl, "dem Start")
         # Zyklischer 0x0a-Poll (ANNAHME Reactor-Timer, Intervall poll_interval).
         try:
             if hasattr(self.reactor, "register_timer"):
@@ -4137,7 +4182,11 @@ class PrinterK2Box:
                             self._poll_failed(exc)
                             self._readdr_versuch(ctl, eventtime)
                         else:
+                            war_weg = self._poll_fails >= POLL_WARN_FAILS
                             self._poll_ok(parsed)
+                            if war_weg:
+                                self._reconnect_preload(
+                                    ctl, "der Wiederanmeldung")
                     return eventtime + interval
 
                 self.reactor.register_timer(
@@ -4146,6 +4195,29 @@ class PrinterK2Box:
             self.konsole.fehler("Box-Poll-Timer nicht startbar (%s) – Box-"
                                 "Zustand/Klima werden nicht aktualisiert"
                                 % (exc,))
+
+    def _reconnect_preload(self, ctl, anlass):
+        """N5: Preload-Freigabe nach Start/Wiederanmeldung (nur mit Config
+        reconnect_preload, s. do_reconnect_preload). Wirft nie."""
+        try:
+            res = ctl.do_reconnect_preload()
+            st = res.get("status") if isinstance(res, dict) else None
+            if st == "ok":
+                self.konsole.info(
+                    "CFS-Box: Preload-Freigabe nach %s neu gesendet (%s, "
+                    "wie Stock)" % (anlass, res.get("plan")))
+            elif st in ("busy", "gesperrt"):
+                self.konsole.info(
+                    "CFS-Box: Preload-Freigabe nach %s nicht gesendet (%s)"
+                    % (anlass, res.get("grund")))
+        except Exception as exc:
+            try:
+                self.konsole.warnung(
+                    "CFS-Box: Preload-Freigabe nach %s fehlgeschlagen (%s) – "
+                    "bei Bedarf KTWO_BOX_PRELOAD von Hand" % (
+                        anlass, self._exc_text(exc)))
+            except Exception:
+                pass
 
     def _poll_failed(self, exc):
         """0x0a-Poll im Timer gescheitert – nie werfen; Konsole erst nach

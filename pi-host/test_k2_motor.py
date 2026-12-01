@@ -2701,6 +2701,39 @@ def test_cal_snapshot():
     return "%d Frames, nur lesend, 77+77 IDs, plausibel, 0x13 passt, Text ohne UUID" % len(frames)
 
 
+def test_cal_extruder_achswerte():
+    """Extruder mit Achsen-Werkswerten im Flash (ID 30 = 0,05 und ID 41 = 0,78) -> Warnung."""
+    def sn(motor, r, mr):
+        return {"motor": motor, "alle_ids": {
+            "30": {"ram": None, "flash": struct.pack("<f", r).hex()},
+            "41": {"ram": None, "flash": struct.pack("<f", mr).hex()}}}
+    assert K.CAL_EXTRUDER_ACHS_SIGNATUR == ((30, 0.05), (41, 0.78))
+    txt = K.cal_extruder_achswerte(sn("e", 0.05, 0.78))
+    assert txt and "ID 30 = 0.05" in txt and "ID 41 = 0.78" in txt and "nichts geändert" in txt, txt
+    assert K.cal_extruder_achswerte(sn("e", 0.02, 2.0)) is None      # Extruder-Image
+    assert K.cal_extruder_achswerte(sn("e", 0.05, 2.0)) is None      # nur beide zusammen
+    assert K.cal_extruder_achswerte(sn("e", 0.02, 0.78)) is None
+    assert K.cal_extruder_achswerte(sn("x", 0.05, 0.78)) is None     # an der Achse normal
+    assert K.cal_extruder_achswerte({"motor": "e", "alle_ids": {}}) is None
+    assert K.cal_extruder_achswerte({"motor": "e"}) is None
+    assert K.cal_extruder_achswerte(None) is None
+    leer = sn("e", 0.05, 0.78)
+    leer["alle_ids"]["41"]["flash"] = None                           # nicht gelesen
+    assert K.cal_extruder_achswerte(leer) is None
+    # in cal_vergleich: Warnung, kein Alarm; Achse x bleibt ohne diese Warnung
+    _c, _g, _bus, _m, _r, _t, ctl, _e = build_system(rs485_values=_cal_werte())
+    snap = ctl.cal_snapshot("x")
+    _al, wa, _i = K.cal_vergleich(snap, None)
+    assert not any("Achsen-Image" in w for w in wa), wa
+    snap["motor"] = "e"
+    for pid, wert in ((30, 0.05), (41, 0.78)):
+        snap["alle_ids"].setdefault(str(pid), {"ram": None})["flash"] = struct.pack("<f", wert).hex()
+    al, wa, _i = K.cal_vergleich(snap, None)
+    assert any("Achsen-Image" in w for w in wa), wa
+    assert not any("Achsen-Image" in a for a in al), al
+    return "Signatur nur bei Extruder + beiden Werten; Warnung in cal_vergleich, kein Alarm"
+
+
 def test_cal_plausi_vergleich():
     """Plausibilität wie FW-Boot; Vergleich: Phase -> ALARM, UUID fremd, Flash geändert."""
     def snap_mit(**werte):
@@ -3567,6 +3600,7 @@ TESTS = [
     ("FORCE_MOVE-Sperre vor Motor-Init", test_force_move_lock),
     ("Kal.-Sicherung: Lesefolge nur lesend, 77 IDs", test_cal_snapshot),
     ("Kal.-Sicherung: Plausibilität + Vergleich", test_cal_plausi_vergleich),
+    ("Kal.-Sicherung: Extruder mit Achsen-Werkswerten (Fremdabgleich 01.12.2026)", test_cal_extruder_achswerte),
     ("Kal.-Sicherung: Extruder, toter Motor, Port weg", test_cal_extruder_und_fehler),
     ("Kal.-Sicherung: Hülle BACKUP/CHECK", test_huelle_cal),
     ("Kal.-Lauf: Controller (1 Frame, Freigabe, E)", test_cal_lauf_controller),

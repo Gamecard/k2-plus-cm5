@@ -11,7 +11,10 @@ beide Z-Motoren SELBST (Step-Pins direkt getoggelt, Creality-Befehle
 ``config_z_align_add``/``query_z_align``) nach unten auf je eine
 Lichtschranke; jede Seite stoppt einzeln, Abbruch wenn die Wegdifferenz
 beider Seiten ``safe_dist`` übersteigt; dann ``rising_dist`` hoch, langsam
-wieder runter (Feinmessung, ``deltaError1``). Danach setzt der Host Z=360
+wieder runter (Feinmessung, ``deltaError1``). Danach setzt der Host Z
+(im G29 = position_max 360, sonst den gemessenen Wert aus real_zmax.json
+bzw. position_max - 10 und stellt per ADJUST_STEPPERS die gespeicherten
+z_tilt-Korrekturen wieder her – Stock-Klartext z_align.py)
 und fährt schnell auf Z54, erst dann tastet die Düse an (G28 Z).
 
 Dieser Ersatz nutzt KEINE Creality-Befehle, nur Upstream-Mechanik:
@@ -45,7 +48,17 @@ Ablauf ``KTWO_ZALIGN`` (Bewegung nur mit allen Freigaben):
      Weg z. |Delta| <= retry_tolerance -> fertig, sonst B+C bis ``retries``.
   Ende: Z bleibt NICHT referenziert (Default ``zmax_position: 0``) -> danach
      G28 Z (Düse tastet). Mit ``zmax_position > 0`` wird Z auf diesen Wert
-     gesetzt (Stock setzt 360, gemessen 352,2 – erst am Gerät festlegen).
+     gesetzt (Stock setzt im G29 360, sonst real_zmax ~352,2 – erst am
+     Gerät festlegen).
+
+Abgleich mit dem Stock-Host-Code (01.12.2026, auf dem Drucker
+/usr/share/klipper/klippy/extras/z_align.py): Stock wiederholt
+bis zu 5 Durchgänge, fertig bei abs(deltaError) < retry_tolerance (roh,
+10); nach 5 Fehlversuchen nur Meldung key352 und WEITER – hier Abbruch.
+flag 2 (Wegdifferenz/Schranke) bricht Stock ab wie hier. Timeout Stock 30 s
+je Durchgang, hier für den ganzen Ablauf. retry_tolerance hier in mm:
+Stock-gleich wären 0,0125 (MCU zählt Flanken) oder 0,025 (Stock-Kommentar
+"10 Schritte"); Default 0,025 bleibt, bis die Einheit am Gerät geklärt ist.
 
 Keine Ziffern in G-Code-Namen (Upstream-Parser, config-pi/README §2.3).
 Python-3.9-kompatibel. Keine Seriennummern/UUIDs.
@@ -67,7 +80,8 @@ QUICK_SPEED_MAX = 30.0     # Stock quick_speed 30 mm/s (Z. 388)
 SLOW_SPEED_MAX = 10.0      # Stock slow_speed 10 mm/s (Z. 389)
 RISING_DIST_MAX = 20.0     # Stock rising_dist 10 mm (Z. 390), F008-Alt 20
 SAFE_DIST_MAX = 40.0       # Stock safe_dist 40 mm (Z. 391)
-MAX_TRAVEL_MAX = 400.0     # > Z-Bereich 370 mm (position_min -10 .. max 360)
+MAX_TRAVEL_MAX = 400.0     # > Z-Bereich 360,2 mm (position_min -10 .. max
+                           # 350,2; bis 22.10.2026 -10 .. 360 = 370)
 SLOW_EXTRA_MAX = 10.0
 TIMEOUT_MAX = 300.0
 RETRIES_MAX = 5            # Stock retries 5 (Z. 394)

@@ -7112,6 +7112,95 @@ def test_konsole_poll():
             % K.POLL_WARN_FAILS)
 
 
+def test_reconnect_preload():
+    """N5 (01.12.2026): reconnect_preload sendet nach dem Start und nach jeder
+    Wiederanmeldung 0x0d [0f 01] (im Druck [0f 00]) wie Stock. Default aus =
+    kein zusätzlicher Frame; ohne allow_write, bei busy oder Bus-Fehler nichts
+    bzw. nur eine Meldung."""
+    def d(calls):
+        return [(c[1], tuple(c[2])) for c in calls if c[1] == 0x0D]
+
+    def box_neustart(bus, printer, t0):
+        """Box verliert die Adresse, Poll scheitert, Wiederanmeldung, Poll ok."""
+        poll = printer.reactor.timers[-1]
+        orig = bus._handle
+
+        def handle(addr, fun, payload):
+            if bus.box_addr == 0 and fun in (0x0A, 0xA2, 0xA3):
+                raise TimeoutError("Box ohne Adresse (neu gestartet)")
+            return orig(addr, fun, payload)
+        bus._handle = handle
+        bus.box_addr = 0
+        for i in range(K.POLL_WARN_FAILS):
+            poll(t0 + i)
+        assert bus.box_addr == 0x01, "Wiederanmeldung nicht erfolgt"
+        poll(t0 + K.POLL_WARN_FAILS + 1)
+        bus._handle = orig
+
+    # Default (Schalter fehlt): Verhalten wie bisher, kein 0x0d
+    assert K.parse_options({})["reconnect_preload"] is False
+    bus, printer, mod = build_hull(allow_write="True", auto_init="True")
+    mod.handle_motor_ready()
+    box_neustart(bus, printer, 100.0)
+    assert d(bus.calls) == [], d(bus.calls)
+    assert mod._ensure_controller().do_reconnect_preload() == {"status": "aus"}
+
+    # Schalter an: einmal nach dem Start, einmal nach der Wiederanmeldung
+    bus, printer, mod = build_hull(allow_write="True", auto_init="True",
+                                   reconnect_preload="True")
+    raw = printer.gcode.raw
+    mod.handle_motor_ready()
+    assert d(bus.calls) == [(0x0D, (0x0F, 0x01))], d(bus.calls)
+    assert any("Preload-Freigabe nach dem Start neu gesendet (0x0d [0f 01]"
+               in z for z in raw), raw
+    n0 = len(bus.calls)
+    printer.reactor.timers[-1](50.0)             # normaler Poll: nichts Neues
+    assert d(bus.calls[n0:]) == []
+    box_neustart(bus, printer, 100.0)
+    assert d(bus.calls[n0:]) == [(0x0D, (0x0F, 0x01))], d(bus.calls[n0:])
+    assert any("nach der Wiederanmeldung neu gesendet" in z for z in raw), raw
+
+    # im Druck (print_hold): [0f 00]; kein 0x0f-Frame
+    ctl = mod._ensure_controller()
+    ctl.print_hold = True
+    n1 = len(bus.calls)
+    res = ctl.do_reconnect_preload()
+    assert res["status"] == "ok" and res["plan"] == "0x0d [0f 00]", res
+    assert [(c[1], tuple(c[2])) for c in bus.calls[n1:]] \
+        == [(0x0D, (0x0F, 0x00))], bus.calls[n1:]
+    ctl.print_hold = False
+
+    # busy: nichts gesendet
+    ctl.busy = True
+    n2 = len(bus.calls)
+    assert ctl.do_reconnect_preload()["status"] == "busy"
+    assert len(bus.calls) == n2
+    ctl.busy = False
+
+    # Bus-Fehler: Meldung, kein Wurf
+    orig = bus._handle
+
+    def kaputt(addr, fun, payload):
+        if fun == 0x0D:
+            raise TimeoutError("keine Antwort")
+        return orig(addr, fun, payload)
+    bus._handle = kaputt
+    mod._reconnect_preload(ctl, "dem Test")
+    assert any("Preload-Freigabe nach dem Test fehlgeschlagen" in z
+               for z in raw), raw[-3:]
+    bus._handle = orig
+
+    # ohne allow_write: Schalter wirkungslos
+    bus, printer, mod = build_hull(allow_write="False", auto_init="True",
+                                   reconnect_preload="True")
+    mod.handle_motor_ready()
+    assert d(bus.calls) == [], d(bus.calls)
+    assert mod._ensure_controller().do_reconnect_preload() == {"status": "aus"}
+    return ("Default aus = kein 0x0d; an: 0d[0f 01] nach Start + nach "
+            "Wiederanmeldung, im Druck 0d[0f 00]; busy/ohne allow_write "
+            "nichts; Bus-Fehler nur Meldung")
+
+
 def test_box_wiederanmeldung():
     """Live 26.10.2026: Box im Wechsel abgezogen + wieder eingesteckt -> sie
     hat ihre Adresse verloren. Nach POLL_WARN_FAILS stummen Polls läuft ein
@@ -7223,6 +7312,8 @@ TESTS = [
     ("Konsole: Poll-Ausfall/Box-ERROR (Audit 23.10.)", test_konsole_poll),
     ("Box-Wiederanmeldung nach Stromverlust (Live 26.10.)",
      test_box_wiederanmeldung),
+    ("N5: Preload-Freigabe nach Start/Wiederanmeldung (Schalter, 01.12.2026)",
+     test_reconnect_preload),
     ("Makros T0-T15/M8200/RESUME (macros.cfg)", test_makros_cfg),
     ("Runout: Slot-Wahl-Regel + Optionen", test_runout_slotwahl),
     ("Runout: Nachladen T1A -> T1C + RESUME", test_runout_ablauf),

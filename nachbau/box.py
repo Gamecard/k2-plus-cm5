@@ -862,12 +862,30 @@ def parse_version_sn(msg):
     return text[:3], text[3:]
 
 
+# 0x05-Werte: Namen NUR aus dem Abgleich mit der Fremd-Firmware
+# Jacob10383/k2-plus-custom-firmware (01.12.2026, deren
+# extras/box_protocol.py: "neither asserted is mid-travel; both is a
+# fault"). Das ist Fremd-Quellcode ohne Herleitung und ohne Mitschnitt, hier
+# also Deutung. Verträglich mit der CFS-Firmware-Analyse (zwei Puffer-
+# Sensoren "buffer full"/"buffer free", beide aktiv = unplausibel); welche
+# Bitstelle welcher Sensor ist, ist NICHT belegt (live nur Wert 0).
+BUFFER_STATE_NAMES_FREMD = {0: "middle", 1: "full", 2: "empty", 3: "fault"}
+
+
+def buffer_state_name(value):
+    """Fremd-Name eines 0x05-Werts (Deutung, s. BUFFER_STATE_NAMES_FREMD)
+    oder None bei unbekanntem Wert. Nur Anzeige – keine Logik darauf bauen."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return BUFFER_STATE_NAMES_FREMD.get(value)
+
+
 def parse_buffer_state(msg):
     """Buffer-State-Antwort parsen (Func 0x05, Request leer, 1 Byte).
 
     Belegt: f7 01 04 00 05 00 19 (Daten 0x00). Gibt int 0..255 zurück.
-    TODO: Wertesemantik (Buffer voll/leer/Position) ist unbelegt –
-      frühere CUT_STATE-Bezeichnung war falsch.
+    Wertesemantik hier unbelegt; Namen der Fremdquelle (Deutung) liefert
+      buffer_state_name(). Frühere CUT_STATE-Bezeichnung war falsch.
     """
     data = _response_data(msg, FUNC_GET_BUFFER_STATE)
     if len(data) != 1:
@@ -1853,6 +1871,9 @@ def selftest():
 
     # -- 6. Buffer/Hardware: echte Frames + synthetische Builder --
     check("buffer 0x00", parse_buffer_state(F("f7 01 04 00 05 00 19")) == 0)
+    check("buffer Fremd-Namen (Deutung)",
+          [buffer_state_name(v) for v in (0, 1, 2, 3, 4, True, None)]
+          == ["middle", "full", "empty", "fault", None, None, None])
     # Referenzvektor ref-hi/valid_messages.json: mask=0x0F enable=0x01
     check("builder preload-enable (ref-hi f70105ff0d0f0169)",
           build_preload_enable(0x0F) == F("f7 01 05 ff 0d 0f 01 69"))

@@ -595,6 +595,15 @@ CAL_FW_ONLY_NAMES = {227: "protect_continuous_overcurrent_clear_time_s"}
 # Motor-Schutz AUS. Wirksam ist nur ≠ 0 (255 = 1).
 CAL_RAM_TEMP_IDS = (11, 12, 70, 173)
 CAL_PROTECT_EN_ID = 173
+# Extruder mit den Werkswerten des Achsen-Images im Flash (Fremdabgleich
+# Jacob10383 01.12.2026, deren extras/motor_control.py Z. 2649-2653, nur
+# Quellcode, kein Gerätebeleg): Extruder-Image mot2_022 hat ID 30
+# R_of_current_sample_ohm = 0,02 und ID 41 motor_param_R = 2,0; Achsen-Image
+# mot2_023 hat 0,05 und 0,78 (beides Konstruktorwerte derselben FW-Dateien,
+# die die eigene Motor-Firmware-Analyse auswertet). Trägt der Extruder BEIDE Achsenwerte, wurde
+# er vermutlich mit dem Achsen-Image geflasht. Hier NUR Meldung in
+# KTWO_MOTOR_CAL_CHECK/_BACKUP: nichts wird geschrieben oder korrigiert.
+CAL_EXTRUDER_ACHS_SIGNATUR = ((30, 0.05), (41, 0.78))
 # 0x08-Messwerte für die Sicherung: (idx, Name, Format)
 CAL_VARIABLES = ((15, "encoder_single_turn", "<i"),
                  (17, "board_detect_temperature_C", "<f"),
@@ -904,6 +913,25 @@ def cal_kurztext(snap):
     return " | ".join(teile)
 
 
+def cal_extruder_achswerte(snap):
+    """Meldetext, wenn der Extruder ("e") im Flash beide Werte aus
+    CAL_EXTRUDER_ACHS_SIGNATUR trägt, sonst None. Rein lesende Auswertung
+    einer Sicherung; fehlt ein Wert, gibt es keine Meldung."""
+    if not isinstance(snap, dict) or snap.get("motor") != "e":
+        return None
+    aids = snap.get("alle_ids") or {}
+    werte = []
+    for pid, soll in CAL_EXTRUDER_ACHS_SIGNATUR:
+        ist = cal_id_wert(pid, (aids.get(str(pid)) or {}).get("flash"))
+        if not isinstance(ist, float) or not _cal_gleich(ist, float(soll)):
+            return None
+        werte.append("ID %d = %s" % (pid, _cal_zahl(ist)))
+    return ("Extruder trägt im Flash die Werkswerte des Achsen-Images (%s; "
+            "Extruder-Image hätte ID 30 = 0.02, ID 41 = 2) – vermutlich mit "
+            "dem Achsen-Image geflasht. Nur Hinweis, nichts geändert"
+            % ", ".join(werte))
+
+
 def cal_vergleich(jetzt, alt, config=None):
     """Prüfung gegen eine Sicherung -> (alarme, warnungen, infos), ohne UUID.
     alt = None: nur der aktuelle Zustand wird bewertet. config = {Param-Name:
@@ -924,6 +952,9 @@ def cal_vergleich(jetzt, alt, config=None):
     if pe == 0:
         alarme.append("protect_en (ID 173) im RAM = 0 – Motor-Schutzfunktionen AUS "
                       "(Fehler der Encoder-Prüfung beim Boot?) – Drucker aus/ein")
+    achs = cal_extruder_achswerte(jetzt)
+    if achs:
+        warn.append(achs)
     temp = [i for i in jetzt["ram_ungleich_flash"] if i in CAL_RAM_TEMP_IDS]
     if temp:
         info.append("RAM ≠ Flash bei Laufzeitwerten (normal): IDs %s"

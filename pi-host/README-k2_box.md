@@ -145,6 +145,7 @@ allow_write: False          # True für echte Loads/Unloads/Preloads
 shutdown_on_failure: False  # True → SHUTDOWN bei Box-Fehler (sonst nur Meldung)
 auto_init: True
 poll_interval: 4.0          # s, Original-Herzschlag alle ~4 s
+#reconnect_preload: False  # True → nach Start und Wiederanmeldung 0x0d [0f 01] (im Druck [0f 00]) senden wie Stock (N5, 01.12.2026); am Gerät noch nicht erprobt
 
 # Geteilter Bus: Modul k2_485.py stellt EINE Serial485-Instanz als Objekt
 # 'k2_485' bereit (EIN Lock, Halbduplex) – für [k2_motor], [k2_box], [k2_belt].
