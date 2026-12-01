@@ -14,12 +14,14 @@ gefertigte Platine funktioniert, passt oder sicher ist.
 
 ## Lizenz (Hardware)
 
+Copyright (C) 2026 Gamecard.
+
 Die Hardware-Entwürfe stehen unter **Creative Commons Namensnennung – Nicht kommerziell – Weitergabe unter
 gleichen Bedingungen 4.0 International (CC BY-NC-SA 4.0)**:
 <https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de>
 
 - Erlaubt: Nachbauen, Ändern, Weitergeben für **nicht-kommerzielle** Zwecke, mit Namensnennung
-  („k2-cfs-research“) und unter derselben Lizenz.
+  („Gamecard“; frühere Stände nannten „k2-cfs-research“, das ist derselbe Urheber) und unter derselben Lizenz.
 - **Nicht erlaubt:** kommerzielle Nutzung, insbesondere Verkauf von Platinen, Bausätzen oder fertigen Geräten
   auf Basis dieser Entwürfe, ohne gesonderte Erlaubnis.
 

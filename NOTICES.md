@@ -2,6 +2,9 @@
 
 ## Eigene Arbeit
 
+Copyright (C) 2026 Gamecard (<https://github.com/Gamecard>). Die Commits tragen den Autorennamen „k2-cfs-research“;
+das ist dieselbe Person.
+
 - **Software** – Klipper-Module und Tests in `pi-host/` (inkl. `pi-host/install/` und `pi-host/traeger-alpha1/`),
   der Protokoll-Nachbau `nachbau/` sowie die Dokumentation außerhalb von `hardware/`: eigene, unabhängig erstellte
   Arbeit unter der **GNU General Public License v3.0 or later** (siehe `LICENSE`).

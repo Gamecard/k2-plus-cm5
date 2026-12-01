@@ -246,6 +246,8 @@ Testdaten. Dort steht auch im Einzelnen, was woher stammt.
 
 ## Lizenzen
 
+Copyright (C) 2026 Gamecard. Einzelheiten und Herkunft fremder Teile: [`NOTICES.md`](NOTICES.md).
+
 - **Software** (`pi-host/`, `nachbau/`, Skripte, Dokumentation außerhalb von `hardware/`): **GPL-3.0-or-later**
   ([`LICENSE`](LICENSE)). Die Module sind Erweiterungen für Klipper (GPL-3.0).
 - `belt_mdl-live.py` ist ein **Creality-Original** unter **GPLv3** (Lizenzhinweis im Dateikopf).
