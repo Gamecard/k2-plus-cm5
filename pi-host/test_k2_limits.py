@@ -1005,10 +1005,13 @@ def test_makros():
     check("M191 S50 vor START_PRINT: Meldung nennt 30 und 45 °C",
           any("ab 30" in m and "ab 45" in m for m in msgs), msgs)
 
-    # START_PRINT: ASA (Düse 260, M191 S50 vorgemerkt) -> Bett 100 erste Schicht
-    def start(ext, bed, kw):
+    # START_PRINT: ASA (Düse 260, M191 S50 vorgemerkt) -> Bett 100 erste Schicht.
+    # ms_voll hat beide Bett-Anhebungen eingeschaltet (10 / 100), damit die
+    # Mechanik geprüft wird; die Vorgabe in macros.cfg ist seit 01.12.2026 0 / 0
+    # (Prüfung weiter unten).
+    def start(ext, bed, kw, **ms_extra):
         pr = TB._rprinter(param, kcfg)
-        pr["gcode_macro _PI_MESH_STATUS"] = dict(ms_voll, kammer_warten=kw)
+        pr["gcode_macro _PI_MESH_STATUS"] = dict(ms_voll, kammer_warten=kw, **ms_extra)
         pr["z_tilt"] = {"applied": True}
         return TB._render(env, macros, "START_PRINT", pr,
                           {"EXTRUDER_TEMP": str(ext), "BED_TEMP": str(bed)})
@@ -1050,6 +1053,24 @@ def test_makros():
     check("START_PRINT BED_TEMP=0: bleibt kalt", "M140 S0.0" in ls
           and not any("_PI_BETT_ERSTE_SCHICHT" in l for l in ls)
           and not any("_PI_HOCH_BETT" in l for l in ls), ls)
+    # Vorgabe seit 01.12.2026: beide Anhebungen aus -> Bett wie in der Datei,
+    # Kammer- und Lüfterregel für Hochtemperatur-Material bleiben.
+    aus = {"bett_erste_schicht_plus": 0, "hoch_bett_min": 0}
+    for bed, name in ((90, "ASA 90"), (100, "ABS 100")):
+        ls, ms_ = start(260, bed, 50, **aus)
+        check("START_PRINT %s, Anhebungen aus: Bett %d °C wie in der Datei, HOCH=1" % (name, bed),
+              ("M140 S%.1f" % bed) in ls and ("M190 S%.1f" % bed) in ls
+              and "_PI_KAMMER_WARTEN HOCH=1" in ls
+              and not any("_PI_BETT_ERSTE_SCHICHT" in l for l in ls)
+              and not any("_PI_HOCH_BETT" in l for l in ls)
+              and not any("erste Schicht" in m or "mindestens" in m for m in ms_)
+              and any("Bauteillüfter höchstens 30" in m for m in ms_), (ls[-14:], ms_))
+    ls, ms_ = start(260, 90, 50, bett_erste_schicht_plus=10, hoch_bett_min=0)
+    check("START_PRINT ASA 90, nur erste Schicht +10: 100, danach 90 (Zeitgeber, kein Wächter)",
+          "M140 S100.0" in ls and "M190 S100.0" in ls
+          and "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=bett_erste_schicht VALUE=90.0" in ls
+          and "UPDATE_DELAYED_GCODE ID=_PI_BETT_ERSTE_SCHICHT DURATION=5" in ls
+          and not any("_PI_HOCH_BETT" in l for l in ls), (ls[-14:], ms_))
     for name in ("END_PRINT", "_PI_RESET_STATE"):
         src = macros[name][0]
         check("%s setzt bett_erste_schicht zurück" % name,
@@ -1165,6 +1186,11 @@ def test_makros():
     check("Bett-Wächter ohne Merker: endet", ls == [], ls)
     ls, _m = hbett(90.0, bmin=0)
     check("Bett-Wächter hoch_bett_min 0: aus", ls == [], ls)
+    vorgabe = dict(l.split(":", 1) for l in cfg0.splitlines() if l.startswith("variable_"))
+    check("macros.cfg: Vorgabe bett_erste_schicht_plus 0 und hoch_bett_min 0 (01.12.2026)",
+          vorgabe.get("variable_bett_erste_schicht_plus", "").strip() == "0"
+          and vorgabe.get("variable_hoch_bett_min", "").strip() == "0",
+          {k: v for k, v in vorgabe.items() if "bett" in k})
 
     # [delayed_gcode _PI_BETT_ERSTE_SCHICHT]
     cfg = open(os.path.join(_HERE, "config-pi", "macros.cfg"), encoding="utf-8").read()

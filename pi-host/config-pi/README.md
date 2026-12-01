@@ -124,7 +124,7 @@ Makro-Beschreibung). Ein übersprungener Aufruf verstellt die Bezugstemperatur d
 3. Direkt nach `M190`/`M109` ruft `START_PRINT` das Hilfsmakro `_PI_KAMMER_WARTEN` auf: Es wartet mit eingeschaltetem Seitenlüfter (`M106 P2 S255` zur Wärmeverteilung über dem heißen Bett) nur bis zur Startschwelle **`kammer_start_min` (Standard 30 °C)** (`KTWO_CHAMBER_WAIT MINIMUM=30`). Sobald die Kammer ≥ 30 °C hat, läuft `START_PRINT` (Reinigung, Z-Tilt, `G28 Z`, Bett-Mesh, Druck) sofort weiter, während `chamber_heater` mit `TARGET={S}` (z. B. 50 °C) **während des gesamten Drucks weiter bis zur Wunschtemperatur heizt**.
 4. `END_PRINT` und `_PI_RESET_STATE` setzen `kammer_warten = 0` zurück. Außerhalb eines Drucks oder mit `M191 S50 WAIT=1` wartet `M191` wie bisher auf `S - 1`.
 
-### Hochtemperatur-Material: Kammer ab 45 °C, erste Schicht mit wärmerem Bett (17.11.2026)
+### Hochtemperatur-Material: Kammer ab 45 °C, Lüfter gedrosselt, Bett-Anhebung wahlweise (17.11.2026, Bett seit 01.12.2026 aus)
 
 **Hintergrund:** ASA löste sich bei mehreren Druckstarts nach 3–17 Minuten an den Ecken vom strukturierten PEI-Bett.
 Der Druck begann jeweils schon bei 30 °C Kammer (Schwelle oben); die ersten Schichten entstanden also in Luft, die noch
@@ -146,10 +146,15 @@ Schicht, desto stärker ziehen sich die Ecken hoch („Warping“).
    Die Kammerheizung heizt danach wie bisher im Druck bis zum Soll weiter. Nach einem Kaltstart dauert der
    Druckstart dadurch einige Minuten länger. Es gibt kein Zeitlimit: Erreicht die Kammer 45 °C nie (sehr kalter
    Raum, offene Haube), wartet der Druckstart, bis man ihn abbricht.
-2. Das Bett heizt für die **erste Schicht** auf `BED_TEMP` + **`bett_erste_schicht_plus` (10 °C)**, höchstens
-   **`bett_erste_schicht_max` (110 °C)** – bei ASA mit 90 °C also 100 °C. `START_PRINT` meldet das in der Konsole
-   („Hochtemperatur-Material – Bett für die erste Schicht 100 °C, danach 90 °C“).
-3. Zurück auf `BED_TEMP` stellt der Zeitgeber **`[delayed_gcode _PI_BETT_ERSTE_SCHICHT]`** (alle 5 s):
+2. **Bett in der ersten Schicht wärmer – seit 01.12.2026 in der Vorgabe aus** (`bett_erste_schicht_plus` = 0): Das Bett
+   läuft dann mit dem Wert aus der Datei, also mit dem, was im Slicer im Filamentprofil steht (ASA: 90 °C). Grund:
+   Mit der Anhebung auf 100 °C klebte ASA so fest auf der Platte, dass es sich auch kalt kaum lösen ließ.
+   Eingeschaltet (z. B. `bett_erste_schicht_plus` = 10) heizt das Bett für die **erste Schicht** auf `BED_TEMP` +
+   `bett_erste_schicht_plus`, höchstens **`bett_erste_schicht_max` (110 °C)** – bei ASA mit 90 °C also 100 °C.
+   `START_PRINT` meldet das in der Konsole („Hochtemperatur-Material – Bett für die erste Schicht 100 °C, danach
+   90 °C“).
+3. Ist die Anhebung eingeschaltet, stellt der Zeitgeber **`[delayed_gcode _PI_BETT_ERSTE_SCHICHT]`** (alle 5 s) zurück
+   auf `BED_TEMP`:
    - erst wenn die Düse einmal **unter 0,5 mm** stand (erste Schicht hat begonnen; nach der Reinigung steht sie höher),
    - dann sobald sie **über 1,0 mm** steht (ab etwa Schicht 3–6 je nach Schichthöhe; der Z-Hub der ersten Schicht
      bleibt darunter).
@@ -180,13 +185,18 @@ Schicht, desto stärker ziehen sich die Ecken hoch („Warping“).
      schicken (Abkühlen nach der Vorextrusion beim Fortsetzen). Nach dem Druckende kühlt `END_PRINT` die Düse
      wieder ungebremst.
    - Abschalten: `hoch_luefter_max` auf 100 setzen.
-6. **Bett im ganzen Druck mindestens 100 °C** (`hoch_bett_min`, ergänzt 17.11.2026). Das Profil druckt ASA mit 90 °C.
-   `START_PRINT` nimmt als Druck-Soll das Höhere von Datei-Wert und `hoch_bett_min`. Die erste Schicht wird nie
-   kälter als das (ASA 90 → ganzer Druck 100 °C, ABS 100 → erste Schicht 110, danach 100). Weil Creality Print in
+6. **Bett-Mindestwert im ganzen Druck – seit 01.12.2026 in der Vorgabe aus** (`hoch_bett_min` = 0, ergänzt
+   17.11.2026 mit 100 °C). Das Profil druckt ASA mit 90 °C, und das gilt jetzt wieder: Die Betttemperatur bestimmt
+   der Slicer. Grund für das Abschalten wie bei Punkt 2 (ASA klebte bei 100 °C zu fest); der Preis ist, dass sich
+   ASA bei 90 °C eher verzieht (deshalb war der Mindestwert eingeführt worden).
+   Eingeschaltet (z. B. `hoch_bett_min` = 100) nimmt `START_PRINT` als Druck-Soll das Höhere von Datei-Wert und
+   `hoch_bett_min`. Die erste Schicht wird nie kälter als das (ASA 90 → ganzer Druck 100 °C; mit zusätzlich
+   `bett_erste_schicht_plus` = 10: ABS 100 → erste Schicht 110, danach 100). Weil Creality Print in
    Schicht 2 selbst `M140 S90` schreibt, prüft der Wächter **`[delayed_gcode _PI_HOCH_BETT]`** alle 5 s: Liegt das
    Bett-Soll über 0, aber unter `hoch_bett_min`, setzt er es wieder auf `hoch_bett_min` und meldet das. Das gilt auch
    für eine Eingabe in Mainsail. Soll 0 (Bett aus) bleibt, und am Druckende endet der Wächter.
-   - Abschalten: `hoch_bett_min` auf 0 setzen.
+   - Für einen einzelnen Versuch ohne Neustart: `SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=hoch_bett_min
+     VALUE=100` (gilt bis zum nächsten Klipper-Neustart).
 
 **Warum im Drucker statt im Slicer:** Normalerweise gibt der Slicer Lüfter und Bett vor. Hier sollen die Slicer-Profile
 auf vielen Rechnern unverändert bleiben, deshalb korrigiert der Drucker Hochtemperatur-Drucke selbst. Der Preis dafür:
@@ -202,8 +212,10 @@ Jede Korrektur steht deshalb in der Konsole.
 | `kammer_start_min_hoch` | 45 | Start-Schwelle Kammer für Hochtemperatur-Material |
 | `hoch_duese_min` | 250 | ab dieser Düsentemperatur … |
 | `hoch_kammer_min` | 45 | … und diesem Kammer-Soll gilt ein Material als Hochtemperatur-Material |
-| `bett_erste_schicht_plus` | 10 | so viel wärmer läuft das Bett in der ersten Schicht (0 = aus) |
+| `bett_erste_schicht_plus` | 0 | so viel wärmer läuft das Bett in der ersten Schicht (0 = aus; bis 01.12.2026: 10) |
 | `bett_erste_schicht_max` | 110 | Obergrenze dafür (Sicherheitsgrenze Bett in `[k2_safety]`: 120 °C) |
+| `hoch_bett_min` | 0 | Bett im ganzen Druck mindestens so warm (0 = aus; bis 01.12.2026: 100) |
+| `hoch_luefter_max` | 30 | Bauteillüfter höchstens so viel % (100 = keine Grenze) |
 
 Prüfen in der Konsole beim Druckstart: „Warten auf Kammertemperatur 45 °C“, „Bett für die erste Schicht …“ und später
 „Bett erste Schicht: fertig, Bett zurück auf …“ bzw. „Soll wurde auf … geändert – bleibt so“. Tests:
