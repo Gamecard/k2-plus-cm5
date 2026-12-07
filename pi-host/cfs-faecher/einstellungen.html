@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drucker-Werte</title>
+<!-- Drucker-Werte (07.12.2026): Werte, die der Slicer nicht einstellen kann
+     (sie stehen in der Klipper-Konfiguration auf dem Pi), mit Erklärung und
+     Standardwert. Liest die wirksamen Werte über Moonraker (configfile) und
+     die Dateien selbst (/server/files/config/…); schreibt eine geänderte
+     Zeile zurück in die Datei, vorher eine Sicherungskopie nach
+     config/k2/sicherung-werte/. Wirksam wird eine Änderung erst nach einem
+     Klipper-Neustart (Knopf unten, nur wenn kein Druck läuft).
+     Menüeintrag: config/.theme/navi.json. Liste der Werte: WERTE unten. -->
+<style>
+  :root {
+    --bg: #121212; --card: #1e1e1e; --card2: #262626; --line: #333;
+    --text: #e8e8e8; --muted: #9a9a9a; --accent: #2196f3;
+    --ok: #4caf50; --warn: #ff9800; --err: #f44336;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 Roboto, "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px;
+           background: var(--card); border-bottom: 1px solid var(--line);
+           flex-wrap: wrap; }
+  header a { color: var(--accent); text-decoration: none; font-weight: 500; }
+  header h1 { font-size: 18px; font-weight: 500; margin: 0; flex: 1; }
+  #status { color: var(--muted); font-size: 13px; }
+  main { max-width: 1000px; margin: 0 auto; padding: 20px 20px 110px; }
+  .hint { color: var(--muted); margin: 0 0 16px; }
+  h2.gruppe { font-size: 15px; font-weight: 500; color: var(--muted);
+              text-transform: uppercase; letter-spacing: .6px;
+              margin: 26px 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--line);
+          border-radius: 8px; padding: 16px; margin-bottom: 12px;
+          display: grid; grid-template-columns: 1fr 230px; gap: 8px 24px; }
+  .card.dirty { border-color: var(--warn); }
+  .card.gesperrt { opacity: .6; }
+  .card h3 { margin: 0 0 4px; font-size: 16px; font-weight: 500; }
+  .card p { margin: 0 0 6px; color: #c8c8c8; }
+  .card code { color: var(--muted); font-size: 12px; }
+  .werte { font-size: 13px; color: var(--muted); display: grid;
+           grid-template-columns: auto 1fr; gap: 2px 10px; margin-top: 4px; }
+  .werte b { color: var(--text); font-weight: 500; }
+  .werte .neu b { color: var(--warn); }
+  .eingabe { display: flex; flex-direction: column; gap: 8px; }
+  .eingabe label { font-size: 12px; color: var(--muted); }
+  .eingabe .zeile { display: flex; gap: 8px; align-items: center; }
+  input[type=number], select { width: 100%; background: var(--card2);
+          color: var(--text); border: 1px solid var(--line);
+          border-radius: 4px; padding: 8px; font: inherit; }
+  input:invalid { border-color: var(--err); }
+  .einheit { color: var(--muted); white-space: nowrap; }
+  button.b { border: 0; border-radius: 4px; padding: 9px 12px; font: inherit;
+             font-weight: 500; cursor: pointer; text-transform: uppercase;
+             font-size: 13px; letter-spacing: .5px; }
+  .b.save { background: var(--accent); color: #fff; }
+  .b.std { background: transparent; color: var(--muted);
+           border: 1px solid var(--line); text-transform: none;
+           letter-spacing: 0; }
+  .b.neustart { background: var(--warn); color: #000; }
+  .b:disabled { opacity: .4; cursor: default; }
+  .foot { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 20px;
+          background: var(--card); border-top: 1px solid var(--line);
+          display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .foot span { color: var(--muted); font-size: 13px; flex: 1; }
+  #toast { position: fixed; bottom: 84px; left: 50%;
+           transform: translateX(-50%); background: var(--card2);
+           border: 1px solid var(--line); border-radius: 6px;
+           padding: 10px 16px; display: none; max-width: 90vw; z-index: 5; }
+  #toast.err { border-color: var(--err); }
+  #toast.ok { border-color: var(--ok); }
+  @media (max-width: 700px) { .card { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← Mainsail</a>
+  <a href="/cfs/">CFS-Fächer</a>
+  <h1>Drucker-Werte</h1>
+  <span id="status">lädt …</span>
+</header>
+<main>
+  <p class="hint">Diese Werte stehen im Drucker, nicht im Slicer. Bei jedem
+  Wert steht, was er bewirkt, was gerade gilt und was der Standard ist.
+  Ändern, <b>Speichern</b>, dann <b>Klipper neu starten</b> – erst danach
+  gilt der neue Wert. Vor jedem Speichern wird die alte Datei gesichert.</p>
+  <div id="liste"></div>
+</main>
+<div class="foot">
+  <button class="b save" id="speichern" disabled>Änderungen speichern</button>
+  <button class="b neustart" id="neustart" disabled>Klipper neu starten</button>
+  <span id="fuss"></span>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+// --- LOGIK BEGIN (ohne Browser prüfbar: test_einstellungen.js) ------------
+// Liste der Werte. standard = Wert ab Werk bzw. Vorgabe des Moduls.
+// braucht(status) = false -> der Wert wird nur angezeigt (das Modul auf dem
+// Drucker kennt die Option noch nicht; eine unbekannte Option in der Datei
+// ließe Klipper nicht mehr starten).
+const DATEIEN = ["printer.cfg", "k2-module.cfg"];
+const WERTE = [
+  {id: "z_offset", gruppe: "Erste Schicht", titel: "Düsenabstand zum Bett",
+   sektion: "k2_prtouch", option: "z_offset", typ: "zahl",
+   min: -0.20, max: 0.10, schritt: 0.01, einheit: "mm", standard: 0,
+   text: "Verschiebt den Nullpunkt, den die Düse beim Antasten des Betts "
+     + "findet. Negativ = Düse höher (weniger gequetscht), positiv = Düse "
+     + "tiefer. Ist die erste Schicht wellig, liegt die Düse zu tief: Wert "
+     + "kleiner machen. Bleiben Lücken zwischen den Bahnen, liegt sie zu "
+     + "hoch: Wert größer machen. In Schritten von 0,02 bis 0,03 ändern. "
+     + "Erste-Schicht-Test mit ASA am 07.12.2026: glatt ab 0,09 mm höher, "
+     + "also −0,09."},
+  {id: "pressure_advance", gruppe: "Erste Schicht und Druckbild",
+   titel: "Druckvorschub (Pressure Advance)", sektion: "extruder",
+   option: "pressure_advance", typ: "zahl", min: 0, max: 0.2,
+   schritt: 0.001, einheit: "", standard: 0.038,
+   text: "Gleicht den Druckaufbau in der Düse beim Beschleunigen und "
+     + "Bremsen aus. Zu klein: Ecken quellen auf. Zu groß: Lücken nach "
+     + "Ecken. Gilt, solange das Filamentprofil im Slicer keinen eigenen "
+     + "Wert setzt (dein ASA-Profil setzt 0,037)."},
+  {id: "recut_tries", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Nachschnitte bei blockiertem Rückzug", sektion: "k2_box",
+   option: "recut_tries", typ: "ganz", min: 0, max: 5, schritt: 1,
+   einheit: "mal", standard: 3,
+   braucht: s => s.k2_box && "recut_total" in s.k2_box,
+   text: "Meldet die CFS beim Zurückziehen einen blockierten Motor (Fehler "
+     + "0x19), war das Filament meist nicht durchgeschnitten. Der Drucker "
+     + "schneidet dann von selbst noch einmal und zieht erneut – so oft. "
+     + "0 = aus, dann kommt sofort die Fehlermeldung."},
+  {id: "stub_clear_tries", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Reststück im Kopf durchschieben", sektion: "k2_box",
+   option: "stub_clear_tries", typ: "ganz", min: 0, max: 5, schritt: 1,
+   einheit: "mal", standard: 3,
+   text: "Bleibt nach dem Schnitt ein Stück Filament im Druckkopf stecken, "
+     + "obwohl die CFS leer ist, schiebt der Drucker es in 30-mm-Schritten "
+     + "durch die heiße Düse. So viele Schritte höchstens. 0 = aus."},
+  {id: "buffer_empty_len", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Extruder-Rückzug beim Entladen", sektion: "k2_box",
+   option: "buffer_empty_len", typ: "zahl", min: 20, max: 120, schritt: 5,
+   einheit: "mm", standard: 30,
+   text: "So weit dreht der Extruder das abgeschnittene Filament zurück, "
+     + "damit die CFS es herausziehen kann. Zu kurz: die Förderräder halten "
+     + "das Ende fest (Fehler 0x19). Ab Werk 30 mm; mit dem DXC2-Extruder "
+     + "und Riser ist der Weg länger, dort sind 60 mm erprobt."},
+  {id: "end_print_unload", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Am Druckende entladen", sektion: "k2_box",
+   option: "end_print_unload", typ: "bool", standard: true,
+   text: "An: nach jedem Druck wird das Filament geschnitten und in die CFS "
+     + "zurückgezogen. Aus: es bleibt im Druckkopf."},
+  {id: "tn_extrude_temp", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Wechseltemperatur bei unbekanntem Material", sektion: "k2_box",
+   option: "Tn_extrude_temp", typ: "ganz", min: 200, max: 280, schritt: 5,
+   einheit: "°C", standard: 220,
+   text: "Mit dieser Temperatur wird gespült und zurückgezogen, wenn der "
+     + "Drucker das Material nicht kennt (Fach ohne RFID und ohne Eintrag "
+     + "auf der Seite CFS-Fächer). Kennt er es, gilt die höhere Temperatur."},
+  {id: "chamber_target", gruppe: "Kammer",
+   titel: "Kammerlüfter nach einem Neustart",
+   sektion: "temperature_fan chamber_fan", option: "target_temp",
+   typ: "ganz", min: 0, max: 60, schritt: 5, einheit: "°C", standard: 35,
+   text: "Ab dieser Kammertemperatur läuft der Abluftlüfter direkt nach "
+     + "einem Klipper-Neustart. 0 = er bleibt aus, bis ein Druck startet. "
+     + "Im Druck stellt der Druckstart das Ziel selbst ein (PLA/PETG 35 °C, "
+     + "ASA/ABS aus)."},
+];
+
+function zeilenTeile(zeile) {
+  // "name: wert  # kommentar" bzw. "#*# name = wert" -> Teile oder null
+  const m = /^(#\*# )?([A-Za-z_][A-Za-z0-9_]*)(\s*[:=]\s*)([^#;]*?)(\s*[#;].*)?$/
+    .exec(zeile);
+  return m ? {auto: !!m[1], name: m[2], trenner: m[3], wert: m[4],
+              rest: m[5] || ""} : null;
+}
+
+function findeOption(text, sektion, option) {
+  // -> {zeile, wert, auto, kopf} ; zeile -1 = Option fehlt, kopf -1 =
+  // Abschnitt fehlt. Der SAVE_CONFIG-Block (#*#) hat Vorrang (Klipper).
+  const z = text.split("\n");
+  const want = option.toLowerCase();
+  let akt = null, auto = false, normal = null, autof = null, kopf = -1;
+  for (let i = 0; i < z.length; i++) {
+    let m = /^\[([^\]]+)\]\s*(#.*)?$/.exec(z[i]);
+    if (m) { akt = m[1].trim(); auto = false;
+             if (akt === sektion && kopf < 0) kopf = i; continue; }
+    m = /^#\*# \[([^\]]+)\]\s*$/.exec(z[i]);
+    if (m) { akt = m[1].trim(); auto = true; continue; }
+    if (akt !== sektion) continue;
+    const t = zeilenTeile(z[i]);
+    if (!t || t.auto !== auto || t.name.toLowerCase() !== want) continue;
+    const f = {zeile: i, wert: t.wert.trim(), auto, kopf};
+    if (auto) { if (!autof) autof = f; } else if (!normal) normal = f;
+  }
+  const f = autof || normal;
+  if (f) { f.kopf = kopf; return f; }
+  return {zeile: -1, wert: null, auto: false, kopf};
+}
+
+function setzeOption(text, sektion, option, wert) {
+  // genau EINE Zeile ändern bzw. einfügen; alles andere bleibt Byte für Byte
+  const f = findeOption(text, sektion, option);
+  const z = text.split("\n");
+  if (f.zeile >= 0) {
+    const t = zeilenTeile(z[f.zeile]);
+    z[f.zeile] = (t.auto ? "#*# " : "") + t.name + t.trenner + wert + t.rest;
+  } else if (f.kopf >= 0) {
+    z.splice(f.kopf + 1, 0, option + ": " + wert);
+  } else {
+    throw new Error("Abschnitt [" + sektion + "] nicht gefunden");
+  }
+  return z.join("\n");
+}
+
+function alsText(w, wert) {
+  if (w.typ === "bool") return wert ? "True" : "False";
+  if (w.typ === "ganz") return String(Math.round(Number(wert)));
+  const stellen = Math.max(0, -Math.floor(Math.log10(w.schritt) + 1e-9));
+  return Number(wert).toFixed(stellen);
+}
+
+function alsWert(w, roh) {
+  // Wert aus Datei/Moonraker -> Zahl/Bool oder null (nicht lesbar)
+  if (roh === null || roh === undefined || roh === "") return null;
+  if (w.typ === "bool") {
+    if (typeof roh === "boolean") return roh;
+    const s = String(roh).trim().toLowerCase();
+    if (["true", "yes", "on", "1"].includes(s)) return true;
+    if (["false", "no", "off", "0"].includes(s)) return false;
+    return null;
+  }
+  const n = Number(String(roh).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function pruefe(w, wert) {
+  // -> "" (gültig) oder Fehlertext
+  if (w.typ === "bool") return typeof wert === "boolean" ? "" : "An oder Aus";
+  if (typeof wert !== "number" || !Number.isFinite(wert)) return "keine Zahl";
+  if (wert < w.min - 1e-9 || wert > w.max + 1e-9)
+    return "erlaubt: " + alsText(w, w.min) + " bis " + alsText(w, w.max);
+  if (w.typ === "ganz" && Math.abs(wert - Math.round(wert)) > 1e-9)
+    return "nur ganze Zahlen";
+  return "";
+}
+
+function gleich(w, a, b) {
+  if (a === null || b === null) return a === b;
+  return w.typ === "bool" ? a === b : Math.abs(a - b) < 1e-9;
+}
+
+function zeige(w, wert) {
+  if (wert === null) return "–";
+  if (w.typ === "bool") return wert ? "An" : "Aus";
+  return alsText(w, wert).replace(".", ",").replace("-", "−")
+    + (w.einheit ? " " + w.einheit : "");
+}
+
+function aendereDateien(dateien, aenderungen) {
+  // dateien: {name: text}; aenderungen: [{w, wert}] -> {name: neuerText}
+  // nur für wirklich geänderte Dateien. Datei = die, in der die Option
+  // steht (SAVE_CONFIG zuerst), sonst die mit dem Abschnitt.
+  const neu = {};
+  for (const {w, wert} of aenderungen) {
+    const fehler = pruefe(w, wert);
+    if (fehler) throw new Error(w.titel + ": " + fehler);
+    let ziel = null;
+    for (const n of DATEIEN) {
+      const t = n in neu ? neu[n] : dateien[n];
+      if (t !== undefined && findeOption(t, w.sektion, w.option).zeile >= 0) {
+        ziel = n; break; }
+    }
+    if (!ziel) for (const n of DATEIEN) {
+      const t = n in neu ? neu[n] : dateien[n];
+      if (t !== undefined && findeOption(t, w.sektion, w.option).kopf >= 0) {
+        ziel = n; break; }
+    }
+    if (!ziel) throw new Error(w.titel + ": Abschnitt [" + w.sektion
+                               + "] in keiner Datei gefunden");
+    const alt = ziel in neu ? neu[ziel] : dateien[ziel];
+    neu[ziel] = setzeOption(alt, w.sektion, w.option, alsText(w, wert));
+  }
+  for (const n of Object.keys(neu)) if (neu[n] === dateien[n]) delete neu[n];
+  return neu;
+}
+
+function stempel(d) {
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-"
+    + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+// --- LOGIK END --------------------------------------------------------------
+
+const $ = (s, el = document) => el.querySelector(s);
+let dateien = {};      // Name -> Text (Stand beim Laden)
+let status = {};       // Moonraker-Objekte
+const zustand = {};    // id -> {aktiv, datei, eingabe}
+
+function toast(text, art) {
+  const t = $("#toast");
+  t.textContent = text; t.className = art || ""; t.style.display = "block";
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none",
+                                              art === "err" ? 9000 : 3500);
+}
+
+async function holeStatus() {
+  const r = await fetch("/printer/objects/query?configfile=settings"
+    + "&print_stats=state&k2_box");
+  if (!r.ok) throw new Error("Moonraker HTTP " + r.status);
+  return (await r.json()).result.status;
+}
+
+async function holeDatei(name) {
+  const r = await fetch("/server/files/config/" + encodeURIComponent(name)
+    + "?t=" + Date.now(), {cache: "no-store"});
+  if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+  return await r.text();
+}
+
+async function schreibeDatei(name, text, ordner) {
+  const fd = new FormData();
+  fd.append("root", "config");
+  if (ordner) fd.append("path", ordner);
+  fd.append("file", new Blob([text], {type: "text/plain"}), name);
+  const r = await fetch("/server/files/upload", {method: "POST", body: fd});
+  if (!r.ok) throw new Error(name + ": Speichern HTTP " + r.status);
+}
+
+function druckLaeuft() {
+  const s = (status.print_stats || {}).state;
+  return s === "printing" || s === "paused";
+}
+
+function karte(w) {
+  const el = document.createElement("div");
+  el.className = "card"; el.id = "k-" + w.id;
+  const eing = w.typ === "bool"
+    ? `<select data-f="in"><option value="true">An</option>
+       <option value="false">Aus</option></select>`
+    : `<input data-f="in" type="number" min="${w.min}" max="${w.max}"
+       step="${w.schritt}" inputmode="decimal">`;
+  el.innerHTML = `
+    <div>
+      <h3>${w.titel}</h3>
+      <p>${w.text}</p>
+      <code>[${w.sektion}] ${w.option}</code>
+    </div>
+    <div class="eingabe">
+      <div class="werte">
+        <span>Gilt gerade</span><b data-f="aktiv"></b>
+        <span>Standard</span><b>${zeige(w, w.standard)}</b>
+        <span data-f="dl" style="display:none">In der Datei</span>
+        <span data-f="dv" class="neu" style="display:none"><b></b></span>
+      </div>
+      <label>Neuer Wert</label>
+      <div class="zeile">${eing}<span class="einheit">${w.einheit || ""}</span></div>
+      <button class="b std" data-f="std">Auf Standard (${zeige(w, w.standard)})</button>
+      <small data-f="fehler" style="color:var(--err)"></small>
+    </div>`;
+  $("[data-f=in]", el).addEventListener("input", () => geaendert(w));
+  $("[data-f=in]", el).addEventListener("change", () => geaendert(w));
+  $("[data-f=std]", el).addEventListener("click", () => {
+    setzeEingabe(w, w.standard); geaendert(w); });
+  return el;
+}
+
+function setzeEingabe(w, wert) {
+  const inp = $("#k-" + w.id + " [data-f=in]");
+  inp.value = wert === null ? "" : (w.typ === "bool" ? String(wert)
+                                                    : alsText(w, wert));
+}
+
+function leseEingabe(w) {
+  const v = $("#k-" + w.id + " [data-f=in]").value;
+  if (w.typ === "bool") return v === "true";
+  return v.trim() === "" ? null : Number(v.replace(",", "."));
+}
+
+function geaendert(w) {
+  const z = zustand[w.id], el = $("#k-" + w.id);
+  const wert = leseEingabe(w);
+  const fehler = wert === null ? "Wert fehlt" : pruefe(w, wert);
+  $("[data-f=fehler]", el).textContent = fehler;
+  z.eingabe = fehler ? undefined : wert;
+  z.dirty = !fehler && !gleich(w, wert, z.datei);
+  z.fehler = !!fehler;
+  el.classList.toggle("dirty", z.dirty);
+  fuss();
+}
+
+function fuss() {
+  const offen = WERTE.filter(w => zustand[w.id] && zustand[w.id].dirty);
+  const falsch = WERTE.some(w => zustand[w.id] && zustand[w.id].fehler);
+  const wartet = WERTE.filter(w => zustand[w.id] && !zustand[w.id].gesperrt
+    && !gleich(w, zustand[w.id].datei, zustand[w.id].aktiv));
+  $("#speichern").disabled = !offen.length || falsch;
+  $("#neustart").disabled = !wartet.length || druckLaeuft() || offen.length > 0;
+  let t = "";
+  if (offen.length) t = offen.length + " Änderung(en) noch nicht gespeichert.";
+  else if (wartet.length) t = wartet.length + " gespeicherte Änderung(en) "
+    + "gelten erst nach dem Neustart" + (druckLaeuft()
+      ? " – es läuft ein Druck, Neustart gesperrt." : ".");
+  else t = "Alle Werte gelten so, wie sie in der Datei stehen.";
+  $("#fuss").textContent = t;
+}
+
+function zeichne() {
+  const liste = $("#liste"); liste.innerHTML = "";
+  const settings = (status.configfile || {}).settings || {};
+  let gruppe = null;
+  for (const w of WERTE) {
+    if (w.gruppe !== gruppe) {
+      gruppe = w.gruppe;
+      const h = document.createElement("h2");
+      h.className = "gruppe"; h.textContent = gruppe; liste.appendChild(h);
+    }
+    liste.appendChild(karte(w));
+    const el = $("#k-" + w.id);
+    // wirksamer Wert: Moonraker (Klipper schreibt Optionsnamen klein),
+    // sonst gilt die Vorgabe des Moduls
+    const sek = settings[w.sektion] || {};
+    let aktiv = alsWert(w, sek[w.option.toLowerCase()]);
+    if (aktiv === null) aktiv = w.standard;
+    let datei = null;
+    for (const n of DATEIEN) {
+      const f = findeOption(dateien[n] || "", w.sektion, w.option);
+      if (f.zeile >= 0) { datei = alsWert(w, f.wert); break; }
+    }
+    if (datei === null) datei = w.standard;   // steht nicht drin = Vorgabe
+    const gesperrt = w.braucht ? !w.braucht(status) : false;
+    zustand[w.id] = {aktiv, datei, dirty: false, fehler: false, gesperrt};
+    $("[data-f=aktiv]", el).textContent = zeige(w, aktiv);
+    if (!gleich(w, aktiv, datei)) {
+      $("[data-f=dl]", el).style.display = "";
+      const dv = $("[data-f=dv]", el); dv.style.display = "";
+      $("b", dv).textContent = zeige(w, datei) + " (nach Neustart)";
+    }
+    setzeEingabe(w, datei);
+    if (gesperrt) {
+      el.classList.add("gesperrt");
+      $("[data-f=in]", el).disabled = true;
+      $("[data-f=std]", el).disabled = true;
+      $("[data-f=fehler]", el).style.color = "var(--muted)";
+      $("[data-f=fehler]", el).textContent =
+        "Das Modul auf dem Drucker kennt diesen Wert noch nicht.";
+    }
+  }
+  fuss();
+}
+
+async function laden() {
+  status = await holeStatus();
+  for (const n of DATEIEN) dateien[n] = await holeDatei(n);
+  zeichne();
+  $("#status").textContent = "Drucker: " + ((status.print_stats || {}).state
+                                            || "?");
+}
+
+async function speichern() {
+  const liste = WERTE.filter(w => zustand[w.id].dirty)
+    .map(w => ({w, wert: zustand[w.id].eingabe}));
+  if (!liste.length) return;
+  $("#speichern").disabled = true;
+  try {
+    // frisch lesen (jemand könnte die Datei inzwischen geändert haben)
+    const frisch = {};
+    for (const n of DATEIEN) frisch[n] = await holeDatei(n);
+    const neu = aendereDateien(frisch, liste);
+    const st = stempel(new Date());
+    for (const n of Object.keys(neu)) {
+      // erst die Sicherung, und sie muss lesbar angekommen sein
+      const sname = n + "." + st;
+      await schreibeDatei(sname, frisch[n], "k2/sicherung-werte");
+      const zurueck = await holeDatei("k2/sicherung-werte/" + sname);
+      if (zurueck !== frisch[n]) throw new Error("Sicherung von " + n
+        + " stimmt nicht – nichts geändert");
+      await schreibeDatei(n, neu[n], "");
+      if (await holeDatei(n) !== neu[n]) throw new Error(n
+        + " wurde nicht richtig geschrieben – Sicherung: k2/sicherung-werte/"
+        + sname);
+    }
+    toast("Gespeichert (Sicherung in k2/sicherung-werte). Jetzt Klipper "
+          + "neu starten, damit es gilt.", "ok");
+  } catch (e) {
+    toast("Nicht gespeichert: " + e.message, "err");
+  }
+  await laden().catch(e => toast("Neu laden: " + e.message, "err"));
+}
+
+async function neustart() {
+  status = await holeStatus();
+  if (druckLaeuft()) { toast("Es läuft ein Druck – kein Neustart.", "err");
+                       fuss(); return; }
+  if (!confirm("Klipper jetzt neu starten? Die Achsen sind danach nicht "
+               + "mehr referenziert, Heizungen gehen aus.")) return;
+  $("#neustart").disabled = true;
+  $("#status").textContent = "Neustart …";
+  try {
+    await fetch("/printer/restart", {method: "POST"});
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      const r = await fetch("/printer/info").catch(() => null);
+      const j = r && r.ok ? await r.json().catch(() => null) : null;
+      const s = j && j.result ? j.result.state : "";
+      if (s === "ready") { await laden(); toast("Klipper läuft wieder.", "ok");
+                           return; }
+      if (s === "error" || s === "shutdown") {
+        toast("Klipper meldet: " + (j.result.state_message || s), "err");
+        $("#status").textContent = "Fehler"; return; }
+    }
+    toast("Klipper antwortet nach 80 s nicht – in Mainsail nachsehen.", "err");
+  } catch (e) {
+    toast("Neustart: " + e.message, "err");
+  }
+}
+
+if (typeof document !== "undefined") {
+  $("#speichern").addEventListener("click", speichern);
+  $("#neustart").addEventListener("click", neustart);
+  laden().catch(e => { $("#status").textContent = "Fehler";
+                       toast("Laden: " + e.message, "err"); });
+  setInterval(() => holeStatus().then(s => {
+    const alt = (status.print_stats || {}).state;
+    status.print_stats = s.print_stats;
+    if (alt !== (s.print_stats || {}).state) {
+      $("#status").textContent = "Drucker: " + ((s.print_stats || {}).state
+                                                || "?");
+      fuss(); }
+  }).catch(() => {}), 5000);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Prüft die Logik der Seite einstellungen.html ohne Browser (node).
+// Aufruf: node test_einstellungen.js [ORDNER mit printer.cfg + k2-module.cfg]
+// Standard-Ordner: ../config-pi (Auslieferung im Repo).
+"use strict";
+const fs = require("fs"), path = require("path");
+const html = fs.readFileSync(path.join(__dirname, "einstellungen.html"), "utf8");
+const a = html.indexOf("// --- LOGIK BEGIN"), b = html.indexOf("// --- LOGIK END");
+if (a < 0 || b < 0) { console.log("ERGEBNIS: FEHLER (Marken fehlen)"); process.exit(1); }
+const L = new Function(html.slice(a, b) + "\nreturn {DATEIEN, WERTE, zeilenTeile, "
+  + "findeOption, setzeOption, alsText, alsWert, pruefe, gleich, zeige, "
+  + "aendereDateien, stempel};")();
+const dir = process.argv[2] || path.join(__dirname, "..", "config-pi");
+const dateien = {};
+for (const n of L.DATEIEN) dateien[n] = fs.readFileSync(path.join(dir, n), "utf8");
+
+let ok = 0, fehler = 0;
+function check(name, bed, info) {
+  if (bed) ok++; else { fehler++; console.log("FAIL " + name + (info !== undefined ? ": " + JSON.stringify(info) : "")); }
+}
+const W = Object.fromEntries(L.WERTE.map(w => [w.id, w]));
+function diffZeilen(x, y) {
+  const p = x.split("\n"), q = y.split("\n"); const d = [];
+  if (p.length !== q.length) return [["Zeilenzahl", p.length, q.length]];
+  for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) d.push([i + 1, p[i], q[i]]);
+  return d;
+}
+
+// 1) jede Option der Liste: Abschnitt in den echten Dateien vorhanden
+for (const w of L.WERTE) {
+  let kopf = false, zeile = false;
+  for (const n of L.DATEIEN) {
+    const f = L.findeOption(dateien[n], w.sektion, w.option);
+    kopf = kopf || f.kopf >= 0; zeile = zeile || f.zeile >= 0;
+  }
+  check("Abschnitt [" + w.sektion + "] vorhanden", kopf);
+  check(w.id + ": Standard gültig", L.pruefe(w, w.standard) === "", w.standard);
+  check(w.id + ": Erklärung + Titel", w.text.length > 40 && w.titel.length > 5);
+}
+// 2) z_offset: genau eine Zeile ändert sich, Kommentare/Rest bleiben
+{
+  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: -0.09}]);
+  check("z_offset: nur printer.cfg", Object.keys(neu).join() === "printer.cfg", Object.keys(neu));
+  const d = diffZeilen(dateien["printer.cfg"], neu["printer.cfg"]);
+  check("z_offset: genau 1 Zeile", d.length === 1 && d[0][2] === "z_offset: -0.09", d);
+  check("z_offset: wieder lesbar", L.alsWert(W.z_offset, L.findeOption(neu["printer.cfg"], "k2_prtouch", "z_offset").wert) === -0.09);
+  const zur = L.aendereDateien(neu, [{w: W.z_offset, wert: L.alsWert(W.z_offset, L.findeOption(dateien["printer.cfg"], "k2_prtouch", "z_offset").wert)}]);
+  check("z_offset: zurück = Original (bis auf Schreibweise)", diffZeilen(dateien["printer.cfg"], zur["printer.cfg"]).length <= 1);
+}
+// 3) Groß-/Kleinschreibung (Tn_extrude_temp), Datei k2-module.cfg
+{
+  const f = L.findeOption(dateien["k2-module.cfg"], "k2_box", "tn_extrude_temp");
+  check("Tn_extrude_temp gefunden (klein gesucht)", f.zeile >= 0 && L.alsWert(W.tn_extrude_temp, f.wert) === 220, f);
+  const neu = L.aendereDateien(dateien, [{w: W.tn_extrude_temp, wert: 240}]);
+  const d = diffZeilen(dateien["k2-module.cfg"], neu["k2-module.cfg"]);
+  check("Tn_extrude_temp: 1 Zeile, Schreibweise des Namens bleibt", d.length === 1 && /^Tn_extrude_temp: 240/.test(d[0][2]), d);
+}
+// 4) Option fehlt in der Datei -> direkt unter dem Abschnittskopf einfügen
+{
+  const ohne = {"printer.cfg": dateien["printer.cfg"],
+    "k2-module.cfg": dateien["k2-module.cfg"].split("\n").filter(z => !/^recut_tries\s*:/.test(z)).join("\n")};
+  check("recut_tries fehlt vorher", L.findeOption(ohne["k2-module.cfg"], "k2_box", "recut_tries").zeile === -1);
+  const neu = L.aendereDateien(ohne, [{w: W.recut_tries, wert: 2}]);
+  const z = neu["k2-module.cfg"].split("\n"), k = z.indexOf("[k2_box]");
+  check("recut_tries eingefügt unter [k2_box]", z[k + 1] === "recut_tries: 2" && z.length === ohne["k2-module.cfg"].split("\n").length + 1, z.slice(k, k + 3));
+}
+// 5) mehrere Änderungen auf einmal, zwei Dateien
+{
+  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: -0.05}, {w: W.pressure_advance, wert: 0.042},
+    {w: W.stub_clear_tries, wert: 0}, {w: W.end_print_unload, wert: false}, {w: W.chamber_target, wert: 35}]);
+  const d1 = diffZeilen(dateien["printer.cfg"], neu["printer.cfg"] || dateien["printer.cfg"]);
+  const d2 = diffZeilen(dateien["k2-module.cfg"], neu["k2-module.cfg"]);
+  check("mehrere: printer.cfg höchstens 3 Zeilen", d1.length >= 2 && d1.length <= 3 && d1.every(x => /^(z_offset: -0\.05|pressure_advance: 0\.042|target_temp: 35)/.test(x[2])), d1);
+  check("mehrere: k2-module.cfg 2 Zeilen", d2.length === 2 && d2.some(x => /^stub_clear_tries: 0/.test(x[2])) && d2.some(x => /^end_print_unload: False/.test(x[2])), d2);
+  check("pressure_advance_smooth_time unberührt", !d1.some(x => /smooth_time/.test(x[1])));
+}
+// 6) SAVE_CONFIG-Block hat Vorrang und behält seine Form; Kommentar bleibt
+{
+  const t = "[extruder]\npressure_advance: 0.038 # Stock\nmax_temp: 300\n\n#*# <--- SAVE_CONFIG --->\n#*# [extruder]\n#*# control = pid\n#*# pressure_advance = 0.050\n";
+  const f = L.findeOption(t, "extruder", "pressure_advance");
+  check("autosave gefunden", f.auto && f.wert === "0.050" && f.kopf === 0, f);
+  const n = L.setzeOption(t, "extruder", "pressure_advance", "0.045");
+  check("autosave-Zeile geändert, normale bleibt", n.includes("#*# pressure_advance = 0.045") && n.includes("pressure_advance: 0.038 # Stock"), n);
+  const n2 = L.setzeOption("[extruder]\npressure_advance: 0.038 # Stock\n", "extruder", "pressure_advance", "0.040");
+  check("Kommentar hinter dem Wert bleibt", n2 === "[extruder]\npressure_advance: 0.040 # Stock\n", n2);
+  check("Abschnitt fehlt -> Fehler", (() => { try { L.setzeOption(t, "gibtsnicht", "x", "1"); return false; } catch (e) { return true; } })());
+  check("auskommentierte Zeile zählt nicht", L.findeOption("[a]\n#x: 1\n", "a", "x").zeile === -1);
+  check("gleicher Name in anderem Abschnitt zählt nicht", L.findeOption("[a]\nx: 1\n[b]\nx: 2\n", "b", "x").wert === "2");
+}
+// 7) Grenzen und Formate
+check("zu groß abgelehnt", L.pruefe(W.z_offset, 0.5) !== "" && L.pruefe(W.z_offset, -0.5) !== "");
+check("Kommazahl bei ganz abgelehnt", L.pruefe(W.recut_tries, 2.5) !== "" && L.pruefe(W.recut_tries, 6) !== "");
+check("NaN abgelehnt", L.pruefe(W.z_offset, NaN) !== "");
+check("ungültig -> aendereDateien wirft", (() => { try { L.aendereDateien(dateien, [{w: W.z_offset, wert: 3}]); return false; } catch (e) { return true; } })());
+check("Text: z_offset 2 Stellen", L.alsText(W.z_offset, -0.09) === "-0.09" && L.alsText(W.z_offset, 0) === "0.00");
+check("Text: PA 3 Stellen, ganz, bool", L.alsText(W.pressure_advance, 0.04) === "0.040" && L.alsText(W.recut_tries, 3) === "3" && L.alsText(W.end_print_unload, false) === "False");
+check("Wert lesen", L.alsWert(W.end_print_unload, "True") === true && L.alsWert(W.end_print_unload, false) === false && L.alsWert(W.recut_tries, "3") === 3 && L.alsWert(W.z_offset, "x") === null);
+check("Anzeige", L.zeige(W.z_offset, -0.09) === "−0,09 mm" && L.zeige(W.end_print_unload, true) === "An" && L.zeige(W.recut_tries, null) === "–");
+check("unverändert -> keine Datei", Object.keys(L.aendereDateien(dateien, [{w: W.stub_clear_tries, wert: 3}])).length <= 1);
+check("Stempel", /^\d{8}-\d{6}$/.test(L.stempel(new Date(2026, 11, 7, 23, 5, 9))) && L.stempel(new Date(2026, 11, 7, 23, 5, 9)) === "20261207-230509");
+check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
+
+console.log("ERGEBNIS: " + (fehler ? fehler + " FEHLER" : "ok") + " (" + ok + "/" + (ok + fehler) + " Prüfungen ok)");
+process.exit(fehler ? 1 : 0);
