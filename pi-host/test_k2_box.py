@@ -169,6 +169,10 @@ class FakeBoxBus:
         # (Faden steht am Ziel an) / Reststück bleibt nach dem Rückzug
         self.head_on_stall = False
         self.keep_head_after_retrude = False
+        # 07.12.2026: so viele 0x11-p1 (pull_back_hub) scheitern mit
+        # pull_block_status (Faden nicht durchgetrennt -> Motorblock 0x19)
+        self.pull_block = 0
+        self.pull_block_status = 0x19
         self.need_extruder_for_mode7 = False
         self.extruder_mm = 0.0
         self.preload_polls = 0  # so viele 0x0a-Polls noch PRELOAD melden
@@ -357,6 +361,10 @@ class FakeBoxBus:
             # p0 = Feeder + Hauptmotor bis Buffer-Sensor (Filament bleibt
             # durch den Hub), erst p1 = pull_back_hub räumt den Hub (CFS-
             # Firmware FUN_08004d90; 22.10.2026: vorher räumte das Modell schon bei p0)
+            if p == 1 and self.pull_block > 0:
+                self.pull_block -= 1
+                self.state, self.stored_error = 4, self.pull_block_status
+                return A, self.pull_block_status, 0x11, b""
             if p == 1:
                 if mask == 0:
                     self.hub_mask = 0x00
@@ -5035,6 +5043,7 @@ def test_extrude_stillstand_kopfsensor():
         K.K2BoxController.do_extrude).parameters["stall_head_grace"].default == 0.0
     # Grenzen
     for bad in ({"extrude_stall_head_grace": "11"}, {"stub_clear_tries": "6"},
+                {"recut_tries": "6"}, {"recut_tries": "-1"},
                 {"stub_clear_length": "2"}, {"stub_clear_velocity": "900"}):
         try:
             build_hull(**bad)
@@ -5121,6 +5130,203 @@ def test_reststueck_durchschieben():
     assert mod._clear_head_stub(FakeGcmd({}), "TEST") is False and pushes == []
     return ("RETRUDE: frei nach 2x30 mm; bleibt -> Warnung; aus/ohne Freigabe "
             "nichts; EXTRUDE: durchschieben + laden bzw. key852; Hub belegt nie")
+
+
+CUT_STROKE = "G0 X-7.8 Y200 F30000"
+
+
+def _recut_hull(block, **opt):
+    """Slot A geladen, Kopf voll; die nächsten ``block`` Hub-Rückzüge (0x11
+    p1) scheitern mit 0x19 – der Faden ist nicht durchgetrennt."""
+    bus, printer, mod = build_hull(allow_write="True", **opt)
+    bus.hub_mask, bus.head = 0x01, True
+    bus.pull_block = block
+    bus.trace = []
+    return bus, printer, mod
+
+
+def test_rueckzug_nachschnitt():
+    """07.12.2026 (Vorfall am Druckende: Schneidfahrt lief, Rückzug 2x 0x19
+    Motorblock, nach dem dritten Schnitt frei): bei 0x19 im Rückzug selbst
+    neu schneiden, Box-Fehler quittieren, Rückzug wiederholen (recut_tries)."""
+    p1 = lambda e: e[0] == "bus" and e[1] == 0x11 and tuple(e[2]) == (1, 1)  # noqa: E731
+    # a) wie der Vorfall: 2x Motorblock, dann frei -> kein Fehler
+    bus, printer, mod = _recut_hull(2)
+    g = FakeGcmd({})
+    mod.cmd_retrude(g)
+    t, sc = bus.trace, printer.gcode.scripts
+    assert sc.count(CUT_STROKE) == 2, sc
+    assert len([e for e in t if p1(e)]) == 3, t
+    assert any("RETRUDE Slot A ok" in m for m in g.infos), g.infos
+    assert any("nach 2 Nachschnitten frei" in m for m in g.infos), g.infos
+    warn = [m for m in printer.gcode.raw if "Nachschnitt 1/3" in m
+            or "Nachschnitt 2/3" in m]
+    assert len(warn) == 2 and all("0x19" in m for m in warn), printer.gcode.raw
+    st = mod.get_status()
+    assert st["last_recuts"] == 2 and st["recut_total"] == 2, st
+    assert st["chain_error"] == "" and not st["head_cut"] \
+        and st["cut_needed"] == "", st
+    assert bus.hub_mask == 0 and bus.state == 0 and bus.stored_error == 0
+    assert printer.accel == 20000.0 and not printer.paused
+    assert abs(printer.pos[0] - 133) < 0.01 and abs(printer.pos[1] - 378) < 0.01, \
+        printer.pos
+    #    Reihenfolge je Nachschnitt: p1 scheitert -> Schneidfahrt -> 0x04
+    #    [00 01] -> Schacht -> 0x0a (Box bereit) -> Rückzug von vorn (p0)
+    i = _idx(t, p1)
+    for _lauf in range(2):
+        i_cut = _idx(t, _g(CUT_STROKE), i)
+        i_clr = _idx(t, _b(0x04, (0, 1)), i_cut)
+        i_y = _idx(t, _g("G0 Y378 F12000"), i_clr)
+        i_poll = _idx(t, lambda e: e[0] == "bus" and e[1] == 0x0A, i_y)
+        i_p0 = _idx(t, _b(0x11, (1, 0)), i_poll)
+        i = _idx(t, p1, i_p0)
+        assert not [e for e in t[i_cut:i_clr] if e[0] == "bus"
+                    and e[1] in (0x10, 0x11)], t[i_cut:i_clr]
+    #    Extruder-Schritte laufen bei jedem Versuch mit (wie von Hand erprobt)
+    steps = len(K.retrude_extruder_steps(mod.cfg, None))
+    back = [l for l in sc if l.startswith("G1 E-")]
+    assert steps > 0 and len(back) == 3 * steps, (steps, back)
+    #    nächster Rückzug ohne Nachschnitt: Zähler des letzten wieder 0
+    bus.hub_mask, bus.head = 0x01, True
+    mod.cmd_retrude(FakeGcmd({}))
+    st = mod.get_status()
+    assert st["last_recuts"] == 0 and st["recut_total"] == 2, st
+    # b) aufgebraucht (Vorgabe 3): Fehler wie bisher, mit Zahl und Prüfhinweis
+    bus, printer, mod = _recut_hull(99)
+    still = []                      # Poll-Sperre je Hub-Rückzug (p1)
+    orig = bus._handle
+
+    def merke(addr, fun, payload, orig=orig):
+        if fun == 0x11 and payload[1] == 1:
+            still.append(mod._recut_active)
+        return orig(addr, fun, payload)
+    bus._handle = merke
+    try:
+        mod.cmd_retrude(FakeGcmd({}))
+        err = ""
+    except ValueError as exc:
+        err = str(exc)
+    assert "Box-Status 0x19" in err and "auch nach 3 Nachschnitten" in err \
+        and "Bitte überprüfen Sie" in err, err
+    #    Poll still, solange ein Nachschnitt folgen kann; letzter Versuch nicht
+    assert still == [True, True, True, False] and not mod._recut_active, still
+    assert printer.gcode.scripts.count(CUT_STROKE) == 3
+    assert len([e for e in bus.trace if p1(e)]) == 4
+    assert mod.get_status()["last_recuts"] == 3 and printer.accel == 20000.0
+    # c) recut_tries 0 = aus: sofort Fehler, keine Schneidfahrt
+    bus, printer, mod = _recut_hull(1, recut_tries="0")
+    try:
+        mod.cmd_retrude(FakeGcmd({}))
+        err = ""
+    except ValueError as exc:
+        err = str(exc)
+    assert "0x19" in err and "Nachschnitt" not in err, err
+    assert CUT_STROKE not in printer.gcode.scripts
+    assert len([e for e in bus.trace if p1(e)]) == 1
+    #    recut_tries 1: genau ein Nachschnitt
+    bus, printer, mod = _recut_hull(1, recut_tries="1")
+    g = FakeGcmd({})
+    mod.cmd_retrude(g)
+    assert printer.gcode.scripts.count(CUT_STROKE) == 1
+    assert any("nach 1 Nachschnitt frei" in m for m in g.infos), g.infos
+    # d) anderer Box-Fehler im Rückzug: kein Nachschnitt
+    bus, printer, mod = _recut_hull(1)
+    bus.pull_block_status = 0x16
+    try:
+        mod.cmd_retrude(FakeGcmd({}))
+        err = ""
+    except ValueError as exc:
+        err = str(exc)
+    assert "0x16" in err and CUT_STROKE not in printer.gcode.scripts, err
+    # e) ohne allow_move: keine Kopfbewegung -> kein Nachschnitt
+    bus, printer, mod = _recut_hull(1, allow_move="False")
+    try:
+        mod.cmd_retrude(FakeGcmd({}))
+        err = ""
+    except ValueError as exc:
+        err = str(exc)
+    assert "0x19" in err and not [l for l in printer.gcode.scripts
+                                  if l.startswith(("G0", "G1"))], err
+    # f) Schneidfahrt des Nachschnitts scheitert -> Fehler, Beschleunigung zurück
+    bus, printer, mod = _recut_hull(1)
+    printer.fail_on = "G0 X-7.8"
+    try:
+        mod.cmd_retrude(FakeGcmd({}))
+        err = ""
+    except ValueError as exc:
+        err = str(exc)
+    assert "RETRUDE fehlgeschlagen" in err and printer.accel == 20000.0, err
+    assert mod._recut_active is False
+    # g) T-Wechsel im Druck: ein Nachschnitt, KEINE Pause, Wechsel läuft durch
+    bus, printer, mod = _recut_hull(1)
+    bus.head_at_mm = 300.0
+    bus.need_extruder_for_mode7 = True
+    printer.set_printing(True)
+    infos = run_chain(mod, "T1B")
+    sc = printer.gcode.scripts
+    assert not printer.paused and not [l for l in sc if l.startswith("PAUSE")], sc
+    assert sc.count(CUT_STROKE) == 2, sc          # CUT der Kette + Nachschnitt
+    assert any("EXTRUDE T1B ok" in m for m in infos), infos
+    st = mod.get_status()
+    assert st["chain_error"] == "" and not st["chain_active"] \
+        and st["last_recuts"] == 1, st
+    #    aufgebraucht im Druck: PAUSE wie bisher
+    bus, printer, mod = _recut_hull(99)
+    printer.set_printing(True)
+    run_chain(mod, "T1B")
+    sc = printer.gcode.scripts
+    assert [l for l in sc if l.startswith("PAUSE")], sc
+    assert "auch nach 3 Nachschnitten" in mod.get_status()["chain_error"]
+    assert sc.count(CUT_STROKE) == 4, sc
+    #    wartender Druckabbruch: nicht wiederholen, keine Pause
+    bus, printer, mod = _recut_hull(99)
+    printer.set_printing(True)
+    mod.cmd_pre_opt(FakeGcmd({"TNN": "T1B", "SOURCE": "T"}))
+    mod.cmd_cut(FakeGcmd({}))
+    n_cut = printer.gcode.scripts.count(CUT_STROKE)
+    orig = bus._handle
+
+    def handle(addr, fun, payload, orig=orig):
+        res = orig(addr, fun, payload)
+        if fun == 0x11 and payload[1] == 1:
+            mod._cancel_req = "cancel"      # CANCEL trifft während p1 ein
+        return res
+    bus._handle = handle
+    mod.cmd_retrude(FakeGcmd({}))
+    assert printer.gcode.scripts.count(CUT_STROKE) == n_cut
+    assert not printer.paused and len([e for e in bus.trace if p1(e)]) == 1
+    # h) Druckende (KTWO_BOX_END_PRINT): Nachschnitt statt Abbruch
+    bus, printer, mod, ctl, pieces = _ending_hull(hub=0x02,
+                                                  end_print_unload="True")
+    ctl.loaded_slot = "B"
+    bus.state, bus.print_frame_status = 2, 0x00
+    bus.pull_block = 2
+    g = FakeGcmd({})
+    mod.cmd_end_print(g)
+    assert printer.gcode.scripts.count(CUT_STROKE) == 3, printer.gcode.scripts
+    assert any("geschnitten und in die Box zurückgezogen" in m
+               for m in g.infos), g.infos
+    assert not any(m.startswith("!!") for m in printer.gcode.raw), \
+        printer.gcode.raw
+    assert bus.hub_mask == 0 and not mod.get_status()["chain_active"]
+    # i) Poll während des Nachschnitts: Box-ERROR nicht rot melden
+    bus, printer, mod = build_hull(allow_write="True", auto_init="True")
+    mod.handle_motor_ready()
+    poll = printer.reactor.timers[-1]
+    err = {"kind": "state", "state": K._BOX.BOX_STATE_ERROR, "error_code": 0x19}
+    mod.controller.poll_status = lambda: err
+    n0 = len(printer.gcode.raw)
+    mod._recut_active = True
+    poll(100.0)
+    assert len(printer.gcode.raw) == n0, printer.gcode.raw[n0:]
+    mod._recut_active = False
+    poll(101.0)                                 # endgültig gescheitert -> rot
+    assert any(z.startswith("!! [k2_box] CFS meldet Fehler 0x19")
+               for z in printer.gcode.raw[n0:]), printer.gcode.raw[n0:]
+    return ("0x19 im Rückzug: 2 Nachschnitte -> frei (Reihenfolge Schnitt, "
+            "0x04, Schacht, bereit, Rückzug); aufgebraucht/aus/anderer "
+            "Fehler/ohne Freigabe wie bisher; im Druck keine Pause; "
+            "Druckende; Abbruch; Poll still")
 
 
 class _Heater:
@@ -7403,6 +7609,8 @@ TESTS = [
      test_cp7_wechselblock),
     ("Wechseltemperatur je Materialname (material_temps, 10.11.2026)",
      test_material_name_temps),
+    ("Rückzug 0x19: Nachschnitt + Wiederholung (recut_tries, 07.12.2026)",
+     test_rueckzug_nachschnitt),
     ("Python-3.9-Syntax", test_python39),
 ]
 

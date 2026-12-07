@@ -462,6 +462,12 @@ CHANGE_DEFAULTS = {
     "stub_clear_tries": 3,
     "stub_clear_length": 30.0,       # mm je Schritt
     "stub_clear_velocity": 300.0,    # mm/min
+    # 07.12.2026: bricht der Box-Rückzug mit 0x19 (Pull-back: Motorblock
+    # > 10 s) ab, war der Faden meist nicht durchgetrennt (live 07.12.2026:
+    # Schneidfahrt lief, Rückzug 2x 0x19, nach dem dritten Schnitt frei).
+    # Dann selbst erneut schneiden, den Box-Fehler quittieren (0x04 [00 01])
+    # und den Rückzug wiederholen – so oft. 0 = aus (sofort Fehler wie bisher).
+    "recut_tries": 3,
     # = preload_force_timeout(1 Slot) 380 s (Schnittstellen-Untersuchung:
     # Box-Auto-Preload 1 Slot bis 364 s; vorher 200 s = zu kurz)
     "box_wait_timeout": float(_BOX.preload_force_timeout(0x01)),
@@ -479,7 +485,7 @@ CHANGE_DEFAULTS = {
     "ending_material_timeout": 3600.0,
 }
 CHANGE_INT_KEYS = ("wipe_shakes", "max_temp_flush_times", "max_tube_length",
-                   "stub_clear_tries")
+                   "stub_clear_tries", "recut_tries")
 # Restmaterial-Ausspülen (Stock BoxAction.extrusion_all_materials Z.1783–
 # 1824): Stücke zu 80 mm (K80 @0x1c781c), danach set_cool_temp (M104 S140)
 # – Abkühlen nur außerhalb einer Wechselkette (s.
@@ -2316,6 +2322,9 @@ def parse_options(opts):
     if not 0 <= cfg["stub_clear_tries"] <= 5:
         raise ValueError("stub_clear_tries muss 0..5 sein: %r"
                          % (cfg["stub_clear_tries"],))
+    if not 0 <= cfg["recut_tries"] <= 5:
+        raise ValueError("recut_tries muss 0..5 sein: %r"
+                         % (cfg["recut_tries"],))
     if not 5.0 <= cfg["stub_clear_length"] <= 60.0:
         raise ValueError("stub_clear_length muss 5..60 mm sein: %r"
                          % (cfg["stub_clear_length"],))
@@ -3530,6 +3539,12 @@ class PrinterK2Box:
         # oder Einzug macht den Kopf wieder eindeutig. RESUME nach einem
         # Abbruch prüft das (cmd_resume_check). Nur im Speicher.
         self.head_cut = False
+        # Nachschnitt im Rückzug (_retrude_recut, recut_tries): läuft gerade
+        # (Poll meldet den Box-Fehler dann nicht rot), Zahl beim letzten
+        # Rückzug und seit dem Start (Status -> Hinweis auf stumpfe Klinge)
+        self._recut_active = False
+        self.last_recuts = 0
+        self.recut_total = 0
         # Abbruch mitten im M8200-Block der Datei (Creality Print): Ziel-TNN,
         # bis RESUME die Kette wieder öffnet bzw. M8200 O/Druckende
         self._m8200_offen = ""
@@ -4290,6 +4305,11 @@ class PrinterK2Box:
             self._poll_err_code = code
             if self.chain_error or self.aborted:
                 return              # Wechsel-Fehler schon rot gemeldet
+            if self._recut_active:
+                # Nachschnitt läuft (_retrude_recut quittiert gleich selbst);
+                # scheitert er endgültig, meldet der nächste Poll
+                self._poll_err_code = None
+                return
             self.konsole.fehler(
                 "CFS meldet Fehler 0x%02x %s (Box leuchtet rot) – Ursache "
                 "beheben, dann KTWO_BOX_ERROR_CLEAR"
@@ -4322,6 +4342,8 @@ class PrinterK2Box:
             "chain_error_step": self._chain_error_step or "",
             "cut_needed": self.cut_needed or "",
             "head_cut": bool(self.head_cut),
+            "last_recuts": int(self.last_recuts),
+            "recut_total": int(self.recut_total),
             "pending_resume_z": self.pending_resume_z,
             # C2: Webhook-Einhüllung + wartender Druckabbruch
             "cancel_hook": self.cancel_hook or "",
@@ -5865,6 +5887,106 @@ class PrinterK2Box:
                           "Schnitt, kein Rückzug; Stock-Erstladen)")
         return True
 
+    def _cut_move(self, gcmd, title="Schneiden (CR_BOX_CUT)"):
+        """Eine Schneidfahrt samt Schneidhebel-Sensor (falls konfiguriert)
+        und Merkern (head_cut, cut_needed). -> True = wirklich gefahren,
+        False = nur Plan (allow_move aus). Für KTWO_BOX_CUT und den
+        Nachschnitt im Rückzug (_retrude_recut)."""
+        c = self.cfg
+        old = self._max_accel()
+        cs = c.get("cut_sensor")
+        if c.get("allow_move") and cs and self._sensor_state(cs) is False:
+            raise BoxChangeError("Schneidhebel-Sensor %s meldet vor dem "
+                                 "Schnitt nicht bereit" % (cs,))
+        # pessimistisch VOR der Fahrt: scheitert das Skript nach dem
+        # Hebelstoß, ist trotzdem geschnitten
+        was_cut = self.head_cut
+        self.head_cut = True
+        try:
+            moved = self._move(gcmd, title, gcode_cut(c, old))
+            if moved:
+                self.cut_needed = ""    # nur bei echtem Schnitt (kein Plan)
+            else:
+                self.head_cut = was_cut     # Plan/Trockenlauf
+        except Exception:
+            if c.get("allow_move") and old is not None:
+                try:
+                    self._script(["SET_VELOCITY_LIMIT ACCEL=%s" % _n(old)])
+                except Exception as rexc:
+                    self._restore_warn("Beschleunigung (SET_VELOCITY_LIMIT)",
+                                       rexc)
+            raise
+        if c.get("allow_move") and cs and self._sensor_state(cs) is False:
+            raise BoxChangeError("Schneidhebel-Sensor %s nach dem Schnitt "
+                                 "nicht zurück (Stock „cut to return“)"
+                                 % (cs,))
+        return moved
+
+    def _retrude_recut(self, gcmd, ctl, slot, after_p0):
+        """Box-Rückzug mit Nachschnitt (07.12.2026). Bricht ``do_retrude``
+        mit 0x19 (Pull-back: Motorblock > 10 s) ab, hängt der Faden noch im
+        Kopf – der Schnitt hat nicht durchgetrennt. Live 07.12.2026: am
+        Druckende lief die Schneidfahrt, der Rückzug scheiterte zweimal mit
+        0x19, nach dem dritten Schnitt kam der Faden frei (ohne Eingriff am
+        Filament). Genau diese Folge läuft hier von selbst, bis zu
+        ``recut_tries``-mal: Schneidfahrt -> 0x04 [00 01] (löscht den
+        Box-Fehler) -> zurück in den Schacht -> Box bereit -> Rückzug von
+        vorn (mit den Extruder-Schritten).
+
+        Nur mit allow_move (ohne Kopfbewegung kein Schnitt) und nur bei 0x19;
+        jeder andere Fehler sofort wie bisher. Wartet ein Druckabbruch, wird
+        nicht wiederholt (BoxCancelled). Sind die Versuche aufgebraucht,
+        kommt der letzte 0x19 mit der Zahl der Nachschnitte im Text."""
+        c = self.cfg
+        tries = int(c.get("recut_tries") or 0) if c.get("allow_move") else 0
+        block = getattr(_BOX, "STATUS_PULL_HUB_BLOCK", 0x19)
+        done = 0
+        self.last_recuts = 0
+        try:
+            while True:
+                # Solange noch ein Nachschnitt folgen kann, meldet der Poll
+                # einen Box-Fehler nicht rot (er wird gleich selbst quittiert);
+                # beim letzten Versuch wieder wie sonst.
+                self._recut_active = done < tries
+                try:
+                    res = ctl.do_retrude(slot, after_p0=after_p0)
+                except CfsStatusError as exc:
+                    if exc.status != block or done >= tries:
+                        if done:
+                            raise CfsStatusError(
+                                exc.status, "%s – auch nach %d Nachschnitt%s "
+                                "(recut_tries)" % (exc.name, done,
+                                                   "" if done == 1 else "en"),
+                                exc.data, exc.fun)
+                        raise
+                    self._check_cancel("RETRUDE Slot %s (vor dem Nachschnitt)"
+                                       % (slot,))
+                    done += 1
+                    self.last_recuts = done
+                    self.recut_total += 1
+                    self.konsole.warnung(
+                        "RETRUDE Slot %s: %s – Faden vermutlich nicht "
+                        "durchgetrennt; Nachschnitt %d/%d, dann Rückzug "
+                        "erneut (recut_tries)" % (slot, self._exc_text(exc),
+                                                  done, tries))
+                    self._cut_move(gcmd, "Nachschnitt %d/%d (CR_BOX_CUT)"
+                                   % (done, tries))
+                    ctl.action.communication_set_box_mode_feed()  # 0x04 [00 01]
+                    self._go_extrude_pos(gcmd)
+                    self._move(gcmd, "Schacht erreicht", ["M400"], wrap=False)
+                    ctl.wait_box_ready(c["box_wait_timeout"],
+                                       c["box_wait_interval"])
+                    continue
+                if done:
+                    gcmd.respond_info(
+                        "[k2_box] RETRUDE Slot %s: nach %d Nachschnitt%s frei "
+                        "(recut_tries) – tritt das öfter auf, Schneidklinge "
+                        "und Kopfeinlass prüfen" % (
+                            slot, done, "" if done == 1 else "en"))
+                return res
+        finally:
+            self._recut_active = False
+
     def cmd_cut(self, gcmd):
         if self._ending_skip(gcmd, "CUT"):
             return None
@@ -5874,33 +5996,7 @@ class PrinterK2Box:
 
         def body(gcmd):
             c = self.cfg
-            old = self._max_accel()
-            cs = c.get("cut_sensor")
-            if c.get("allow_move") and cs and self._sensor_state(cs) is False:
-                raise BoxChangeError("Schneidhebel-Sensor %s meldet vor dem "
-                                     "Schnitt nicht bereit" % (cs,))
-            # pessimistisch VOR der Fahrt: scheitert das Skript nach dem
-            # Hebelstoß, ist trotzdem geschnitten
-            was_cut = self.head_cut
-            self.head_cut = True
-            try:
-                if self._move(gcmd, "Schneiden (CR_BOX_CUT)",
-                              gcode_cut(c, old)):
-                    self.cut_needed = ""    # nur bei echtem Schnitt (kein Plan)
-                else:
-                    self.head_cut = was_cut     # Plan/Trockenlauf
-            except Exception:
-                if c.get("allow_move") and old is not None:
-                    try:
-                        self._script(["SET_VELOCITY_LIMIT ACCEL=%s" % _n(old)])
-                    except Exception as rexc:
-                        self._restore_warn("Beschleunigung (SET_VELOCITY_LIMIT)",
-                                           rexc)
-                raise
-            if c.get("allow_move") and cs and self._sensor_state(cs) is False:
-                raise BoxChangeError("Schneidhebel-Sensor %s nach dem Schnitt "
-                                     "nicht zurück (Stock „cut to return“)"
-                                     % (cs,))
+            self._cut_move(gcmd)
             gcmd.respond_info("[k2_box] CUT: Schneidfahrt X%s -> X%s -> X%s%s"
                               % (_n(c["pre_cut_pos_x"]), _n(c["cut_pos_x"]),
                                  _n(c["pre_cut_pos_x"]), self._plan_note()))
@@ -6004,7 +6100,7 @@ class PrinterK2Box:
                     raise BoxChangeError("Hub meldet mehrere Slots (0x%02x)"
                                          % (hub,))
                 slot = SLOT_LETTERS[SLOT_MASKS.index(hub)]
-            res = ctl.do_retrude(slot, after_p0=_extr)
+            res = self._retrude_recut(gcmd, ctl, slot, _extr)
             self.cut_needed = ""            # Filament ist zurück in der Box
             self.head_cut = False
             for i in range(RETRUDE_REPEATS_DEFAULT, len(steps)):
