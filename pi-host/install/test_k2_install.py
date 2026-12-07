@@ -225,7 +225,7 @@ class Attrappe:
             os.makedirs(os.path.join(self.P, "kiosk"), exist_ok=True)
             shutil.copy2(os.path.join(KIOSK_SRC, f), os.path.join(self.P, "kiosk", f))
         schreibe(os.path.join(self.P, "traeger-alpha1", "install-traeger.sh"), FAKE_TRAEGER, 0o755)
-        for f in ("index.html", "navi.json"):
+        for f in ("index.html", "einstellungen.html", "navi.json"):
             os.makedirs(os.path.join(self.P, "cfs-faecher"), exist_ok=True)
             shutil.copy2(os.path.join(CFS_SRC, f), os.path.join(self.P, "cfs-faecher", f))
         zeilen = []
@@ -595,7 +595,10 @@ def main():
         check(lies(os.path.join(a.H, "cfs-faecher", "index.html")) == lies(os.path.join(CFS_SRC, "index.html")),
               "A Filament-Seite ~/cfs-faecher/index.html identisch")
         navi = json.loads(lies(os.path.join(a.C, ".theme", "navi.json")))
-        check([n.get("href") for n in navi] == ["/cfs/"], "A Menüeintrag CFS-Fächer in config/.theme/navi.json")
+        check([n.get("href") for n in navi] == ["/cfs/", "/cfs/einstellungen.html"],
+              "A Menüeinträge CFS-Fächer + Drucker-Werte in config/.theme/navi.json")
+        check(lies(os.path.join(a.H, "cfs-faecher", "einstellungen.html")) == lies(os.path.join(CFS_SRC, "einstellungen.html")),
+              "A Seite Drucker-Werte ~/cfs-faecher/einstellungen.html identisch")
         check("Filament:  " in out and "Not-Aus:   Moonraker unter http://127.0.0.1:9 nicht erreichbar" in out
               and "WARN" in out, "A Zusammenfassung: Filament-Seite + Not-Aus (Moonraker der Attrappe nicht erreichbar -> WARN, kein Abbruch)")
         mr = lies(a.MRC)

@@ -69,7 +69,7 @@ KIOSK_DATEIEN="kiosk-start.sh display-ruhe.py k2-kiosk.service k2-display-ruhe.s
 cp -r "$REPO/pi-host/traeger-alpha1" "$P/traeger-alpha1"
 # Filament-Seite „CFS-Fächer“ (install.sh: ~/cfs-faecher/, Menüeintrag, nginx /cfs/)
 mkdir -p "$P/cfs-faecher"
-cp "$REPO/pi-host/cfs-faecher/index.html" "$REPO/pi-host/cfs-faecher/navi.json" "$P/cfs-faecher/"
+cp "$REPO/pi-host/cfs-faecher/index.html" "$REPO/pi-host/cfs-faecher/einstellungen.html" "$REPO/pi-host/cfs-faecher/navi.json" "$P/cfs-faecher/"
 mkdir -p "$P/kiosk"
 for f in $KIOSK_DATEIEN; do cp "$REPO/pi-host/kiosk/$f" "$P/kiosk/"; done
 find "$P/traeger-alpha1" "$P/kiosk" \( -name '*.bak*' -o -name '*~' \) -print -delete | sed 's#^#  ausgeschlossen: #'
@@ -191,6 +191,14 @@ if [ $TESTS -eq 1 ]; then
     echo "    traeger-alpha1/test_traeger_config.py (Quellordner): $(grep -E 'ERGEBNIS|BESTANDEN|PASS' "$TMP/t.log" | tail -1)"
   else
     echo "    traeger-alpha1/test_traeger_config.py: SKIP (hardware/ nicht vorhanden)"
+  fi
+  # Seite „Drucker-Werte“: Schreiblogik ohne Browser (braucht node; sonst SKIP)
+  if command -v node >/dev/null 2>&1; then
+    node "$REPO/pi-host/cfs-faecher/test_einstellungen.js" "$REPO/pi-host/config-pi" > "$TMP/t.log" 2>&1 \
+      || { tail -20 "$TMP/t.log"; fehler "cfs-faecher/test_einstellungen.js rot"; }
+    echo "    cfs-faecher/test_einstellungen.js: $(grep -E 'ERGEBNIS' "$TMP/t.log" | tail -1)"
+  else
+    echo "    cfs-faecher/test_einstellungen.js: SKIP (node fehlt)"
   fi
   # Dienste/Web: Logik-Tests + Attrappe für install.sh/uninstall.sh (Schritt 7, Rückbau)
   for t in test_k2web.py test_k2_startwaechter.py test_k2_creality_bruecke.py test_k2_install.py; do

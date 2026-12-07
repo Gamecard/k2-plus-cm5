@@ -465,7 +465,7 @@ if [ $MOONRAKER_ANPASSEN -eq 1 ]; then
   fi
 fi
 if [ $CFS_SEITE -eq 1 ]; then
-  for f in cfs-faecher/index.html cfs-faecher/navi.json k2web.py; do
+  for f in cfs-faecher/index.html cfs-faecher/einstellungen.html cfs-faecher/navi.json k2web.py; do
     [ -f "$PKG/$f" ] || fehler "$f fehlt im Paket (oder --ohne-cfs-seite)"
   done
   [ -f "$NGINX_SITE" ] && [ -r "$NGINX_SITE" ] \
@@ -1085,6 +1085,10 @@ if [ $CFS_SEITE -eq 1 ]; then
   install -m 0644 "$PKG/cfs-faecher/index.html" "$CFS_DIR/index.html"
   cmp -s "$PKG/cfs-faecher/index.html" "$CFS_DIR/index.html" || fehler "Kopie $CFS_DIR/index.html fehlerhaft"
   ok "Filament-Seite: index.html -> $CFS_DIR/"
+  # Seite „Drucker-Werte“ (07.12.2026): Werte mit Erklärung und Standardwert, /cfs/einstellungen.html
+  install -m 0644 "$PKG/cfs-faecher/einstellungen.html" "$CFS_DIR/einstellungen.html"
+  cmp -s "$PKG/cfs-faecher/einstellungen.html" "$CFS_DIR/einstellungen.html" || fehler "Kopie $CFS_DIR/einstellungen.html fehlerhaft"
+  ok "Drucker-Werte: einstellungen.html -> $CFS_DIR/"
   # Menüeintrag „CFS-Fächer“ im Mainsail-Seitenmenü (eigene Einträge in navi.json bleiben)
   NAVI=$CONFIG_DIR/.theme/navi.json
   R=$(python3 -I "$PKG/k2web.py" navi "$NAVI" --vorlage "$PKG/cfs-faecher/navi.json" --aus "$BK/cfs/navi.neu" 2>&1) || true

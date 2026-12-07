@@ -235,7 +235,7 @@ else
 fi
 CD=$(st CFS_DIR)
 case "$(st CFS_DIR_VORHER)" in
-  fehlt)     if [ -n "$CD" ] && [ -d "$CD" ]; then rm -f "$CD/index.html"; rmdir "$CD" 2>/dev/null || true; ok "Filament-Seite $CD entfernt"; fi ;;
+  fehlt)     if [ -n "$CD" ] && [ -d "$CD" ]; then rm -f "$CD/index.html" "$CD/einstellungen.html"; rmdir "$CD" 2>/dev/null || true; ok "Filament-Seite $CD entfernt"; fi ;;
   vorhanden) if [ -d "$BK/cfs/seite" ]; then rm -rf "$CD"; cp -a "$BK/cfs/seite" "$CD"; ok "Filament-Seite $CD = Stand vor dem Lauf"; fi ;;
 esac
 NK=$(st NOTAUS_GESETZT)
