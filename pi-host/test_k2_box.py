@@ -5329,6 +5329,131 @@ def test_rueckzug_nachschnitt():
             "Druckende; Abbruch; Poll still")
 
 
+def test_duesenmaterial_drucktemperatur():
+    """07.12.2026: nach einem ASA-Druck (260 °C) wurde PLA mit 220 °C
+    eingespült, weil der Drucker den Typ des Materials in der Düse nicht
+    kannte (kein RFID) -> Düse setzte sich zu. Das Modul merkt sich jetzt die
+    Solltemperatur, mit der das Düsen-Material zuletzt gedruckt wurde, und
+    spült/zieht beim nächsten Mal mindestens so heiß."""
+    import json
+    d = _rm_dir()
+    datei = os.path.join(d, "dt.json")
+    # Bausteine
+    assert K.normalize_remain_temp(260.4) == 260.0
+    assert K.normalize_remain_temp(140) is None and \
+        K.normalize_remain_temp(None) is None and \
+        K.normalize_remain_temp("x") is None and \
+        K.normalize_remain_temp(500) is None
+    assert K.remain_key({"type": "A", "temp": 255})[3] == 255.0
+    # 1) ASA-Druck: Slot A einspülen (Ziel 260), Druck läuft -> gemerkt
+    bus, printer, mod = build_hull(allow_write="True",
+                                   remain_material_file=datei)
+    bus.head_at_mm = 150.0
+    bus.need_extruder_for_mode7 = True
+    printer.set_printing(True)
+    printer.objects["print_stats"].print_start_time = 1000.0
+    printer.target = 260.0
+    printer._refresh()
+    mod._track_nozzle_temp()                 # vor dem Einspülen: nichts
+    assert "temp" not in mod.remain_material
+    infos = run_chain(mod, "T1A")
+    assert any("FLUSH" in m and "ok" in m for m in infos), infos
+    assert mod.get_status()["remain_material"]["tnn"] == "T1A"
+    assert "temp" not in mod.remain_material        # erst der Poll merkt
+    mod._track_nozzle_temp()
+    assert mod.remain_material["temp"] == 260.0
+    assert json.load(open(datei))["remain_material"]["temp"] == 260.0
+    #    Slicer senkt nach Schicht 1 auf 255 -> nachgeführt; 1 K Rauschen nicht
+    printer.target = 255.0; printer._refresh(); mod._track_nozzle_temp()
+    assert mod.remain_material["temp"] == 255.0
+    printer.target = 256.0; printer._refresh(); mod._track_nozzle_temp()
+    assert mod.remain_material["temp"] == 255.0
+    #    Pause (140 °C), pausiert, Wechsel aktiv, Kopf leer: nie übernommen
+    printer.target = 140.0; printer._refresh(); mod._track_nozzle_temp()
+    printer.target = 200.0; printer.paused = True; printer._refresh()
+    mod._track_nozzle_temp()
+    printer.paused = False; printer._refresh()
+    mod.chain["active"] = True; mod._track_nozzle_temp()
+    mod.chain["active"] = False
+    bus.head = False; mod._track_nozzle_temp(); bus.head = True
+    assert mod.remain_material["temp"] == 255.0, mod.remain_material
+    #    Druckende: entladen (Rückzug bei mindestens 255), Wert bleibt
+    printer.target = 255.0; printer._refresh()
+    mod.cmd_end_print(FakeGcmd({}))
+    printer.set_printing(False)
+    printer.target = 0.0; printer._refresh()
+    assert mod.remain_material["temp"] == 255.0 and bus.hub_mask == 0
+    # 2) Neustart: Wert kommt aus der Datei
+    bus2, printer2, mod2 = build_hull(allow_write="True",
+                                      remain_material_file=datei)
+    assert mod2.remain_material.get("temp") == 255.0, mod2.remain_material
+    assert "255" in mod2.get_status()["remain_material_info"]
+    # 3) der Fall von heute: neuer Druck mit PLA (Ziel 220) aus Slot C
+    bus2.head_at_mm = 150.0
+    bus2.need_extruder_for_mode7 = True
+    printer2.set_printing(True)
+    printer2.objects["print_stats"].print_start_time = 2000.0
+    printer2.target = 220.0
+    printer2._refresh()
+    mod2._track_nozzle_temp()                # neuer Druck, noch altes Material
+    assert mod2.remain_material["temp"] == 255.0
+    n0 = len(printer2.gcode.scripts)
+    infos = run_chain(mod2, "T1C")
+    sc = printer2.gcode.scripts[n0:]
+    plan = [m for m in infos if "FLUSH-Plan" in m]
+    assert plan and "255 °C" in plan[0] and "alt 255" in plan[0], plan
+    assert any("zuletzt mit 255 °C gedruckt" in m for m in infos), infos
+    assert "M109 S255" in sc, [l for l in sc if l.startswith("M10")]
+    #    danach ist PLA in der Düse: Temperatur erst unbekannt, dann 220
+    assert "temp" not in mod2.remain_material
+    mod2._track_nozzle_temp()
+    assert mod2.remain_material["temp"] == 220.0
+    assert json.load(open(datei))["remain_material"] == {
+        "color": None, "type": None, "tnn": "T1C", "temp": 220.0}
+    # 4) ohne gemerkten Wert alles wie bisher (220)
+    bus3, printer3, mod3 = build_hull(allow_write="True")
+    bus3.head_at_mm = 150.0
+    bus3.need_extruder_for_mode7 = True
+    printer3.set_printing(True)
+    printer3.target = 220.0
+    printer3._refresh()
+    infos = run_chain(mod3, "T1C")
+    plan = [m for m in infos if "FLUSH-Plan" in m]
+    assert plan and "220 °C" in plan[0] and "zuletzt" not in " ".join(infos), plan
+    # 5) Rückzug von Hand außerhalb eines Drucks: so heiß wie zuletzt gedruckt
+    bus4, printer4, mod4 = build_hull(allow_write="True")
+    bus4.hub_mask, bus4.head = 0x01, True
+    mod4.remain_material = {"type": None, "color": None, "tnn": "T1A",
+                            "temp": 260.0}
+    g = FakeGcmd({})
+    mod4.cmd_cut(FakeGcmd({}))
+    mod4.cmd_retrude(g)
+    assert "M109 S260" in printer4.gcode.scripts, \
+        [l for l in printer4.gcode.scripts if l.startswith("M10")]
+    assert any("zuletzt mit 260 °C gedruckt" in m for m in g.infos), g.infos
+    #    TEMP= von Hand hat Vorrang
+    bus4.hub_mask, bus4.head = 0x01, True
+    n0 = len(printer4.gcode.scripts)
+    mod4.cmd_cut(FakeGcmd({}))
+    mod4.cmd_retrude(FakeGcmd({"TEMP": "230"}))
+    assert "M109 S230" in printer4.gcode.scripts[n0:]
+    # 6) anderer Druck als der, der geladen hat: nicht mitschreiben
+    bus5, printer5, mod5 = build_hull(allow_write="True")
+    bus5.head = True
+    printer5.set_printing(True)
+    printer5.objects["print_stats"].print_start_time = 1.0
+    mod5._track_start()
+    printer5.objects["print_stats"].print_start_time = 2.0
+    printer5.target = 230.0; printer5._refresh(); mod5._track_nozzle_temp()
+    assert "temp" not in mod5.remain_material
+    printer5.objects["print_stats"].print_start_time = 1.0
+    mod5._track_nozzle_temp()
+    assert mod5.remain_material["temp"] == 230.0
+    return ("ASA 260/255 gemerkt + gespeichert; Pause/Wechsel/Kopf leer zählen "
+            "nicht; Neustart lädt; PLA danach spült mit 255 statt 220; ohne "
+            "Wert 220; Rückzug von Hand 260; TEMP= hat Vorrang")
+
+
 class _Heater:
     def __init__(self, min_t):
         self.min_extrude_temp = min_t
@@ -7611,6 +7736,8 @@ TESTS = [
      test_material_name_temps),
     ("Rückzug 0x19: Nachschnitt + Wiederholung (recut_tries, 07.12.2026)",
      test_rueckzug_nachschnitt),
+    ("Düsen-Material: Drucktemperatur merken, heißer spülen (07.12.2026)",
+     test_duesenmaterial_drucktemperatur),
     ("Python-3.9-Syntax", test_python39),
 ]
 

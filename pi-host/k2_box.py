@@ -1110,7 +1110,12 @@ def load_remain_material(path):
             tnn = parse_tnn(raw_tnn)[3]
         except ValueError:
             note = ", tnn %r ignoriert" % (raw_tnn,)
-    return ({"type": mtype, "color": color, "tnn": tnn}, "geladen",
+    out = {"type": mtype, "color": color, "tnn": tnn}
+    temp = normalize_remain_temp(rm.get("temp"))
+    if temp is not None:
+        out["temp"] = temp
+        note += ", zuletzt mit %s °C gedruckt" % _n(temp)
+    return (out, "geladen",
             "Düsen-Material aus %s: Farbe %s, Typ %s%s%s" % (
                 p, color or "unbekannt", mtype or "unbekannt",
                 (", %s" % tnn) if tnn else "", note))
@@ -1121,7 +1126,32 @@ def remain_key(remain):
     r = remain or {}
     col = r.get("color")
     return ((str(col).upper() if col else None), r.get("type") or None,
-            r.get("tnn") or "")
+            r.get("tnn") or "", normalize_remain_temp(r.get("temp")))
+
+
+# Drucktemperatur des Düsen-Materials (07.12.2026). Ohne RFID-Etikett und
+# ohne Handwert kennt der Drucker den Typ des Materials in der Düse nicht;
+# er spülte dann mit Tn_extrude_temp (220 °C). Live 07.12.2026: nach einem
+# ASA-Druck (260 °C) wurde PLA mit 220 °C eingespült – ASA-Reste fließen bei
+# 220 °C kaum, die Düse setzte sich zu. Deshalb merkt sich das Modul die
+# Solltemperatur, mit der das Material in der Düse zuletzt gedruckt wurde
+# (remain_material "temp", in remain_material_file), und heizt beim nächsten
+# Spülen/Rückzug mindestens so hoch. Werte unter REMAIN_TEMP_MIN zählen
+# nicht (Pause 140 °C, Antasten 140 °C); gespeichert wird nur bei einer
+# Änderung um mindestens REMAIN_TEMP_STEP.
+REMAIN_TEMP_MIN = 170.0
+REMAIN_TEMP_STEP = 2.0
+
+
+def normalize_remain_temp(value):
+    """Gemerkte Drucktemperatur -> float (ganze Grad) oder None."""
+    try:
+        t = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not REMAIN_TEMP_MIN <= t <= 400.0:
+        return None
+    return float(round(t))
 
 
 def save_remain_material(path, remain):
@@ -1146,7 +1176,7 @@ def save_remain_material(path, remain):
         elif _remain_quarantine(p) is None:
             # kaputte Datei NIE überschreiben (Umbenennen unmöglich)
             raise OSError("vorhandene Datei ungültig und nicht umbenennbar")
-    col, mtype, tnn = remain_key(remain)
+    col, mtype, tnn, temp = remain_key(remain)
     try:
         col = normalize_remain_color(col)
     except ValueError:
@@ -1158,6 +1188,8 @@ def save_remain_material(path, remain):
     inner = {"color": col, "type": mtype}
     if tnn:
         inner["tnn"] = tnn
+    if temp is not None:
+        inner["temp"] = temp
     data["remain_material"] = inner
     tmp = p + ".tmp"
     try:
@@ -3456,6 +3488,11 @@ class PrinterK2Box:
         self.remain_load = "aus" if not self.remain_file else "ungelesen"
         self.remain_info = ""
         self._remain_saved = None      # remain_key() des Dateiinhalts
+        # Drucktemperatur des Düsen-Materials mitschreiben (_track_nozzle_
+        # temp): Kennung des Drucks, in dem das Material in der Düse sicher
+        # das der Druckdatei ist (in diesem Druck eingespült bzw. Werkzeug
+        # war schon geladen). None = nicht mitschreiben.
+        self._temp_track_ident = None
         self._remain_loaded = False
         # Slot-Handwerte (KTWO_BOX_SLOT_SET = Stock BOX_MODIFY_TN_DATA,
         # README-k2_box.md §15): TNN -> {"type", "color"}; gilt je Feld vor
@@ -4190,6 +4227,7 @@ class PrinterK2Box:
                                               POLL_INTERVAL_DEFAULT))
 
                 def _poll(eventtime):
+                    self._track_nozzle_temp()
                     if not ctl.busy:  # kein Poll während langer Box-Vorgänge
                         try:
                             parsed = ctl.poll_status()
@@ -4836,7 +4874,7 @@ class PrinterK2Box:
             "stub_clear_tries)" % (what, tries, _n(length)))
         self._go_extrude_pos(gcmd)
         self._heat(gcmd, self._change_temp(gcmd, self._nozzle_key(),
-                                           "Reststück"))
+                                           "Reststück", nozzle=True))
         if self._obj_status("extruder").get("can_extrude") is False:
             gcmd.respond_info("[k2_box] %s: Düse unter der Mindesttemperatur "
                               "– kein Durchschieben" % (what,))
@@ -5016,6 +5054,47 @@ class PrinterK2Box:
         except Exception:
             return None
 
+    def _remain_temp(self):
+        """Gemerkte Drucktemperatur des Düsen-Materials oder None."""
+        return normalize_remain_temp(self.remain_material.get("temp"))
+
+    def _track_start(self):
+        """Ab jetzt gehört das Material in der Düse zur laufenden Druckdatei
+        (gerade eingespült bzw. Werkzeug war schon geladen) -> ihre
+        Solltemperatur mitschreiben. Außerhalb eines Drucks nichts."""
+        self._temp_track_ident = (self._print_ident()
+                                  if self._print_active() else None)
+
+    def _track_nozzle_temp(self):
+        """Vom Poll-Timer: Solltemperatur der Düse als Drucktemperatur des
+        Düsen-Materials merken (REMAIN_TEMP_MIN ff.). Nur im laufenden,
+        nicht pausierten Druck, außerhalb von Wechsel und Druckende, mit
+        Filament im Kopf und nur in dem Druck, der das Material geladen hat.
+        Gespeichert wird bei einer Änderung ab REMAIN_TEMP_STEP. Wirft nie."""
+        try:
+            ident = self._temp_track_ident
+            if ident is None or not self._print_active() \
+                    or self._print_ident() != ident:
+                return
+            if self._end_print or self.chain.get("active") \
+                    or self._is_paused() or self._cancel_requested():
+                return
+            if self._head_filament() is False:
+                return
+            t = normalize_remain_temp(self._extruder_target())
+            if t is None:
+                return
+            old = self._remain_temp()
+            if old is not None and abs(old - t) < REMAIN_TEMP_STEP:
+                return
+            self.remain_material["temp"] = t
+            self._persist_remain()
+        except Exception:
+            try:
+                logging.exception("[k2_box] Drucktemperatur merken")
+            except Exception:
+                pass
+
     def _nozzle_key(self):
         """Material in der Düse: remain_material.type (Stock, nach dem
         letzten Spülen), sonst Etikett des geladenen Slots (Cache)."""
@@ -5093,7 +5172,7 @@ class PrinterK2Box:
             except Exception:
                 pass
 
-    def _change_temp(self, gcmd, key=None, label="Wechsel"):
+    def _change_temp(self, gcmd, key=None, label="Wechsel", nozzle=False):
         """Wechsel-Temperatur (Rückzug/Einzug): TEMP= (fest) oder
         max(Basis, Material-Temperatur). Basis = BASE_TEMP= bzw. aktuelles
         Extruder-Ziel; Material-Temperatur = kvParam.nozzle_temperature aus
@@ -5107,6 +5186,15 @@ class PrinterK2Box:
             return float(t)
         notes = []
         mt = self._db_temp(self._mat(key), label, notes)
+        # nozzle: es geht um das Material IN der Düse (Rückzug, Druckende,
+        # Reststück) -> mindestens so heiß, wie es zuletzt gedruckt wurde
+        rt = self._remain_temp() if nozzle else None
+        if rt is not None and rt > max(self._base_temp(gcmd), mt):
+            lim = self._temp_limit()
+            rt = rt if lim is None else min(rt, lim)
+            notes.append("%s: Düsen-Material wurde zuletzt mit %s °C gedruckt "
+                         "-> %s °C" % (label, _n(rt), _n(rt)))
+            mt = rt
         self._respond_notes(gcmd, notes)
         return max(self._base_temp(gcmd), mt)
 
@@ -5787,6 +5875,7 @@ class PrinterK2Box:
                     ch["skip_reason"] = "%s ist bereits geladen" % (tnn,)
                     gcmd.respond_info("[k2_box] PRE_OPT: %s bereits geladen – "
                                       "kein Wechsel" % (tnn,))
+                    self._track_start()
                     return
             if c.get("allow_move") and not self._homed_ok():
                 raise BoxChangeError("Achsen nicht referenziert (homed_axes=%r)"
@@ -6060,7 +6149,7 @@ class PrinterK2Box:
             if not head_empty:  # Stock: nur mit Filament
                 # Material in der Düse (remain_material bzw. geladener Slot)
                 self._heat(gcmd, self._change_temp(
-                    gcmd, self._nozzle_key(), "Rückzug"))
+                    gcmd, self._nozzle_key(), "Rückzug", nozzle=True))
             # Live 26.10.2026: Kopf leer (Faden schon am Sensor vorbei) und
             # Düse kalt (Pause 140 °C) -> die Extruder-Schritte scheiterten mit
             # „Extrude below minimum temp“, der Wechsel brach ab. Ohne Faden
@@ -6494,6 +6583,16 @@ class PrinterK2Box:
             base = self._base_temp(gcmd)
             t_old = self._db_temp(old_p, "Spülen alt", notes)
             t_new = self._db_temp(new_p, "Spülen neu", notes)
+            rt = self._remain_temp()
+            if rt is not None and rt > t_old:
+                # Material in der Düse wurde heißer gedruckt, als Tabelle
+                # bzw. Fallback sagen (Typ unbekannt: ASA nach PLA-Vorgabe)
+                lim = self._temp_limit()
+                rt = rt if lim is None else min(rt, lim)
+                notes.append("Spülen alt: Düsen-Material wurde zuletzt mit "
+                             "%s °C gedruckt -> %s °C statt %s °C"
+                             % (_n(rt), _n(rt), _n(t_old)))
+                t_old = rt
             temp = max(base, t_old, t_new)
             max_temp = temp
             if db is not None and t_old >= t_new:
@@ -6727,6 +6826,9 @@ class PrinterK2Box:
             self.remain_material = {"type": pl["new_key"],
                                     "color": pl["new_col"], "tnn": tnn}
             self._persist_remain(gcmd)
+            # ab jetzt die Solltemperatur der Druckdatei als Drucktemperatur
+            # dieses Materials mitschreiben (bis dahin: unbekannt)
+            self._track_start()
             # E5/A4: im Druck gespült -> nächster Wechsel kennt das
             # alte Werkzeug (Matrix); außerhalb eines Drucks nicht
             if self._print_active() and tnn:
@@ -8286,7 +8388,8 @@ class PrinterK2Box:
                                        wrap=False)
                         self._heat(g, self._change_temp(
                             g, self._nozzle_key() if self.material_db
-                            is not None else None, "Druckende"))
+                            is not None else None, "Druckende",
+                            nozzle=True))
                     self._run_step(gcmd, "END_HEAT", heat)
                     self._script(["KTWO_BOX_CUT", "KTWO_BOX_RETRUDE"])
                     gcmd.respond_info("%s: geschnitten und in die Box "
