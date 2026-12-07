@@ -36,6 +36,7 @@
           border-radius: 8px; padding: 16px; margin-bottom: 12px;
           display: grid; grid-template-columns: 1fr 230px; gap: 8px 24px; }
   .card.dirty { border-color: var(--warn); }
+  .card.abweichend { border-left: 4px solid var(--accent); }
   .card.gesperrt { opacity: .6; }
   .card h3 { margin: 0 0 4px; font-size: 16px; font-weight: 500; }
   .card p { margin: 0 0 6px; color: #c8c8c8; }
@@ -82,7 +83,7 @@
   <span id="status">lädt …</span>
 </header>
 <main>
-  <p class="hint">Diese Werte stehen im Drucker, nicht im Slicer. Bei jedem
+  <p class="hint"><span id="anzahl"></span>Diese Werte stehen im Drucker, nicht im Slicer. Bei jedem
   Wert steht, was er bewirkt, was gerade gilt und was der Standard ist.
   Ändern, <b>Speichern</b>, dann <b>Klipper neu starten</b> – erst danach
   gilt der neue Wert. Vor jedem Speichern wird die alte Datei gesichert.</p>
@@ -101,7 +102,7 @@
 // braucht(status) = false -> der Wert wird nur angezeigt (das Modul auf dem
 // Drucker kennt die Option noch nicht; eine unbekannte Option in der Datei
 // ließe Klipper nicht mehr starten).
-const DATEIEN = ["printer.cfg", "k2-module.cfg"];
+const DATEIEN = ["printer.cfg", "k2-module.cfg", "macros.cfg"];
 const WERTE = [
   {id: "z_offset", gruppe: "Erste Schicht", titel: "Düsenabstand zum Bett",
    sektion: "k2_prtouch", option: "z_offset", typ: "zahl",
@@ -157,7 +158,7 @@ const WERTE = [
    text: "Mit dieser Temperatur wird gespült und zurückgezogen, wenn der "
      + "Drucker das Material nicht kennt (Fach ohne RFID und ohne Eintrag "
      + "auf der Seite CFS-Fächer). Kennt er es, gilt die höhere Temperatur."},
-  {id: "chamber_target", gruppe: "Kammer",
+  {id: "chamber_target", gruppe: "ASA/ABS und Kammer",
    titel: "Kammerlüfter nach einem Neustart",
    sektion: "temperature_fan chamber_fan", option: "target_temp",
    typ: "ganz", min: 0, max: 60, schritt: 5, einheit: "°C", standard: 35,
@@ -165,6 +166,192 @@ const WERTE = [
      + "einem Klipper-Neustart. 0 = er bleibt aus, bis ein Druck startet. "
      + "Im Druck stellt der Druckstart das Ziel selbst ein (PLA/PETG 35 °C, "
      + "ASA/ABS aus)."},
+
+  // --- Erste Schicht / Bett -------------------------------------------------
+  {id: "home_verify", gruppe: "Erste Schicht", titel: "Nullpunkt nachmessen",
+   sektion: "k2_prtouch", option: "home_verify_samples", typ: "ganz",
+   min: 0, max: 5, schritt: 1, einheit: "Proben", standard: 3, verboten: [1],
+   text: "Nach der Z-Referenzfahrt tastet die Düse an derselben Stelle noch "
+     + "mehrmals an und nimmt den Mittelwert der engsten Gruppe als "
+     + "Nullpunkt. Das macht die erste Schicht von Druck zu Druck "
+     + "gleichmäßiger. 0 = aus, sonst 2 bis 5."},
+  {id: "no_trigger", gruppe: "Erste Schicht",
+   titel: "Antasten wiederholen", sektion: "k2_prtouch",
+   option: "no_trigger_retries", typ: "ganz", min: 0, max: 2, schritt: 1,
+   einheit: "mal", standard: 1,
+   text: "Findet die Düse beim Vermessen des Betts das Bett nicht (Meldung "
+     + "„No trigger on probe“), wird die Messung so oft wiederholt, statt "
+     + "den Druck abzubrechen. 0 = aus."},
+  {id: "tempcomp", gruppe: "Erste Schicht",
+   titel: "Düsenlänge nach Temperatur ausgleichen",
+   sektion: "k2_nozzle_tempcomp", option: "enable", typ: "bool",
+   standard: true,
+   text: "Die Düse wird heiß länger. Angetastet wird bei 140 °C, gedruckt "
+     + "bei 220 bis 260 °C. An: der Drucker hebt die Düse um die Differenz "
+     + "an (bei 220 °C 0,05 mm, bei 260 °C 0,09 mm). Aus: die erste Schicht "
+     + "wird bei heißen Materialien stärker gequetscht."},
+  {id: "bett_plus", gruppe: "Erste Schicht",
+   titel: "Bett wärmer in der ersten Schicht (ASA/ABS)",
+   sektion: "gcode_macro _PI_MESH_STATUS",
+   option: "variable_bett_erste_schicht_plus", typ: "ganz", min: 0, max: 15,
+   schritt: 1, einheit: "°C", standard: 0,
+   text: "Bei Hochtemperatur-Material läuft das Bett in der ersten Schicht "
+     + "um so viel wärmer als in der Druckdatei, danach wieder normal. "
+     + "Hilft, wenn sich ASA von der Platte löst. Mit +10 °C klebte ASA zu "
+     + "fest, deshalb steht es auf 0 = aus."},
+  // --- Hochtemperatur-Material und Kammer -----------------------------------
+  {id: "hoch_duese", gruppe: "ASA/ABS und Kammer",
+   titel: "Ab wann gilt Material als Hochtemperatur",
+   sektion: "gcode_macro _PI_MESH_STATUS", option: "variable_hoch_duese_min",
+   typ: "ganz", min: 230, max: 300, schritt: 5, einheit: "°C", standard: 250,
+   text: "Ist die Düsentemperatur der Druckdatei mindestens so hoch und "
+     + "verlangt die Datei eine geheizte Kammer, behandelt der Drucker das "
+     + "Material wie ASA/ABS: wärmere Kammer vor dem Start, wenig "
+     + "Bauteillüfter, Kammerlüfter nach dem Druck aus."},
+  {id: "hoch_kammer", gruppe: "ASA/ABS und Kammer",
+   titel: "Kammer-Soll, ab dem das gilt",
+   sektion: "gcode_macro _PI_MESH_STATUS", option: "variable_hoch_kammer_min",
+   typ: "ganz", min: 35, max: 60, schritt: 5, einheit: "°C", standard: 45,
+   text: "Zweite Bedingung für Hochtemperatur-Material: die Druckdatei "
+     + "verlangt mindestens diese Kammertemperatur."},
+  {id: "kammer_start_hoch", gruppe: "ASA/ABS und Kammer",
+   titel: "Kammer vor dem Druckstart (ASA/ABS)",
+   sektion: "gcode_macro _PI_MESH_STATUS",
+   option: "variable_kammer_start_min_hoch", typ: "ganz", min: 30, max: 60,
+   schritt: 5, einheit: "°C", standard: 45,
+   text: "Der Druck mit ASA/ABS beginnt erst, wenn die Kammer so warm ist. "
+     + "Höher = weniger Verzug und bessere Haftung, aber längeres Warten."},
+  {id: "kammer_start", gruppe: "ASA/ABS und Kammer",
+   titel: "Kammer vor dem Druckstart (sonst)",
+   sektion: "gcode_macro _PI_MESH_STATUS", option: "variable_kammer_start_min",
+   typ: "ganz", min: 20, max: 45, schritt: 5, einheit: "°C", standard: 30,
+   text: "Verlangt eine Druckdatei ohne Hochtemperatur-Material eine "
+     + "geheizte Kammer, wartet der Druckstart nur bis zu dieser Temperatur; "
+     + "die Kammer heizt im Druck weiter."},
+  {id: "hoch_luefter", gruppe: "ASA/ABS und Kammer",
+   titel: "Bauteillüfter höchstens (ASA/ABS)",
+   sektion: "gcode_macro _PI_MESH_STATUS", option: "variable_hoch_luefter_max",
+   typ: "ganz", min: 0, max: 100, schritt: 5, einheit: "%", standard: 30,
+   text: "Bei Hochtemperatur-Material wird der Bauteillüfter auf diesen "
+     + "Anteil begrenzt, auch wenn die Druckdatei mehr verlangt. Zu viel "
+     + "Luft lässt ASA reißen und sich verziehen. 100 = keine Grenze."},
+  {id: "hoch_bett", gruppe: "ASA/ABS und Kammer",
+   titel: "Bett im Druck mindestens (ASA/ABS)",
+   sektion: "gcode_macro _PI_MESH_STATUS", option: "variable_hoch_bett_min",
+   typ: "ganz", min: 0, max: 110, schritt: 5, einheit: "°C", standard: 0,
+   text: "Senkt die Druckdatei das Bett nach der ersten Schicht unter "
+     + "diesen Wert, hält der Drucker es bei Hochtemperatur-Material "
+     + "trotzdem so warm. 0 = keine Grenze, das Bett läuft wie in der Datei."},
+  {id: "kammer_max", gruppe: "ASA/ABS und Kammer",
+   titel: "Kammerheizung höchstens",
+   sektion: "gcode_macro _PI_CHAMBER_MAX", option: "variable_fallback",
+   typ: "ganz", min: 40, max: 60, schritt: 5, einheit: "°C", standard: 60,
+   text: "Verlangt eine Druckdatei mehr Kammertemperatur, wird auf diesen "
+     + "Wert begrenzt."},
+  // --- CFS: Laden und Spülen -------------------------------------------------
+  {id: "flush_mult", gruppe: "CFS: Laden und Spülen",
+   titel: "Spülmenge beim Farbwechsel", sektion: "k2_box",
+   option: "flush_multiplier", typ: "zahl", min: 0.5, max: 2.0,
+   schritt: 0.05, einheit: "×", standard: 1,
+   text: "Faktor auf die Spülmenge, die der Slicer für einen Farbwechsel "
+     + "ausgerechnet hat. Größer, wenn die alte Farbe noch durchschlägt; "
+     + "kleiner spart Filament."},
+  {id: "flush_blow", gruppe: "CFS: Laden und Spülen",
+   titel: "Lüfter beim Spülen", sektion: "k2_box", option: "flush_blow",
+   typ: "bool", standard: true,
+   text: "An: nach jedem Spülabschnitt bläst der Bauteillüfter kurz, damit "
+     + "der Strang abreißt und in den Schacht fällt. Für PETG, ABS und ASA "
+     + "bleibt der Lüfter dabei ohnehin aus."},
+  {id: "clog", gruppe: "CFS: Laden und Spülen",
+   titel: "Warnung bei verstopfter Düse", sektion: "k2_box",
+   option: "flush_clog_check", typ: "bool", standard: false,
+   text: "An: bewegt sich das Messrad der CFS beim Spülen kaum, kommt eine "
+     + "Warnung „Düse verstopft?“. Hat früher zweimal falsch ausgelöst, "
+     + "deshalb aus. Es ist nur eine Warnung, der Druck läuft weiter."},
+  {id: "stall_grace", gruppe: "CFS: Laden und Spülen",
+   titel: "Wartezeit, wenn der Einzug stockt", sektion: "k2_box",
+   option: "extrude_stall_head_grace", typ: "zahl", min: 0, max: 10,
+   schritt: 0.5, einheit: "s", standard: 2.5,
+   text: "Meldet die CFS beim Einziehen einen Stillstand, wartet der "
+     + "Drucker so lange, ob das Filament doch am Druckkopf ankommt. Kommt "
+     + "es an, geht es ohne Neuversuch weiter. 0 = aus."},
+  {id: "z_hop", gruppe: "CFS: Laden und Spülen",
+   titel: "Anheben beim Farbwechsel", sektion: "k2_box",
+   option: "change_z_hop", typ: "zahl", min: 0, max: 5, schritt: 0.1,
+   einheit: "mm", standard: 0.4,
+   text: "So weit fährt das Bett vor einem Farbwechsel nach unten, damit "
+     + "die Düse auf dem Weg zum Schacht nicht am Teil hängen bleibt."},
+  {id: "ending_purge", gruppe: "CFS: Laden und Spülen",
+   titel: "Restfilament ausspülen, wenn die Spule leer ist",
+   sektion: "k2_box", option: "ending_material_purge", typ: "bool",
+   standard: true,
+   text: "An: läuft eine Spule leer, wird der Rest im Schlauch durch die "
+     + "Düse in den Schacht gedrückt. Aus: es wird geschnitten und der Rest "
+     + "zurückgezogen (kann im Verteiler der CFS hängen bleiben)."},
+  {id: "runout", gruppe: "CFS: Laden und Spülen",
+   titel: "Automatisch nachladen bei leerer Spule", sektion: "k2_box",
+   option: "runout_refill", typ: "bool", standard: false,
+   text: "An: ist eine Spule leer, lädt der Drucker selbst ein anderes Fach "
+     + "mit gleichem Material und druckt weiter. Aus: der Druck pausiert."},
+  {id: "runout_farbe", gruppe: "CFS: Laden und Spülen",
+   titel: "Nachladen nur bei gleicher Farbe", sektion: "k2_box",
+   option: "runout_require_color", typ: "bool", standard: true,
+   text: "Gilt für das automatische Nachladen: An = das Ersatzfach muss "
+     + "gleiches Material und gleiche Farbe haben. Aus = Material genügt."},
+  {id: "redo", gruppe: "CFS: Laden und Spülen",
+   titel: "Abgebrochenen Farbwechsel beim Fortsetzen nachholen",
+   sektion: "k2_box", option: "resume_redo_change", typ: "bool",
+   standard: false,
+   text: "An: scheitert ein Farbwechsel und der Druck pausiert, holt der "
+     + "Drucker beim Fortsetzen den Wechsel von selbst nach. Aus: du lädst "
+     + "von Hand (T-Befehl) und setzt dann fort."},
+  {id: "clear_load", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Alten Einzugsfehler vor dem Entladen quittieren",
+   sektion: "k2_box", option: "end_print_clear_load_error", typ: "bool",
+   standard: true,
+   text: "An: steht die CFS am Druckende noch wegen eines gescheiterten "
+     + "Einzugs auf Fehler (rot), wird der Fehler quittiert, damit das "
+     + "Entladen trotzdem klappt."},
+  {id: "stub_len", gruppe: "CFS: Schneiden und Zurückziehen",
+   titel: "Reststück: Länge je Schritt", sektion: "k2_box",
+   option: "stub_clear_length", typ: "ganz", min: 5, max: 60, schritt: 5,
+   einheit: "mm", standard: 30,
+   text: "So viel fördert der Extruder je Schritt, wenn er ein "
+     + "steckengebliebenes Reststück durch die Düse schiebt."},
+  // --- Überwachung ------------------------------------------------------------
+  {id: "fanwatch", gruppe: "Überwachung",
+   titel: "Lüfter am Druckkopf überwachen", sektion: "k2_fanwatch",
+   option: "mode", typ: "wahl", standard: "report",
+   wahl: [["off", "Aus"], ["report", "Nur melden"],
+          ["act", "Melden und eingreifen"]],
+   text: "Prüft über die Drehzahl, ob Kühlkörper- und Bauteillüfter laufen. "
+     + "„Eingreifen“ pausiert bei stehendem Lüfter den Druck bzw. schaltet "
+     + "die Düsenheizung aus, bevor der Kopf verstopft."},
+  {id: "meshguard", gruppe: "Überwachung",
+   titel: "Ausreißer beim Vermessen des Betts", sektion: "k2_mesh_guard",
+   option: "mode", typ: "wahl", standard: "report",
+   wahl: [["off", "Aus"], ["report", "Nur melden"],
+          ["act", "Melden und nachmessen"]],
+   text: "Prüft nach dem Vermessen, ob einzelne Messpunkte aus der Reihe "
+     + "fallen (Schmutz auf der Platte, Filamentrest an der Düse). "
+     + "„Nachmessen“ tastet solche Punkte noch einmal an."},
+  {id: "lowz", gruppe: "Überwachung",
+   titel: "Schutz vor zu tiefer Düse im Druck", sektion: "k2_limits",
+   option: "print_low_z_guard", typ: "bool", standard: true,
+   text: "An: verlangt eine Druckdatei im Druck eine Höhe unter 0,05 mm, "
+     + "hebt der Drucker die Düse an, statt ins Bett zu fahren."},
+  {id: "dateipruefung", gruppe: "Überwachung",
+   titel: "Druckdatei auf falsches Druckerprofil prüfen",
+   sektion: "k2_dateipruefung", option: "aktiv", typ: "bool", standard: true,
+   text: "An: Dateien, die für einen anderen Drucker geschnitten wurden "
+     + "(z. B. Bambu), werden abgelehnt, bevor etwas fährt."},
+  {id: "clean", gruppe: "Überwachung",
+   titel: "Düse am Silikonstreifen reinigen",
+   sektion: "gcode_macro _PI_PARAM", option: "variable_nozzle_clean_enable",
+   typ: "bool", standard: true,
+   text: "An: vor dem Antasten und nach dem Spülen wischt die Düse über "
+     + "den Silikonstreifen. Reste an der Düse verfälschen sonst den "
+     + "Nullpunkt der ersten Schicht."},
 ];
 
 function zeilenTeile(zeile) {
@@ -214,6 +401,7 @@ function setzeOption(text, sektion, option, wert) {
 }
 
 function alsText(w, wert) {
+  if (w.typ === "wahl") return String(wert);
   if (w.typ === "bool") return wert ? "True" : "False";
   if (w.typ === "ganz") return String(Math.round(Number(wert)));
   const stellen = Math.max(0, -Math.floor(Math.log10(w.schritt) + 1e-9));
@@ -223,6 +411,10 @@ function alsText(w, wert) {
 function alsWert(w, roh) {
   // Wert aus Datei/Moonraker -> Zahl/Bool oder null (nicht lesbar)
   if (roh === null || roh === undefined || roh === "") return null;
+  if (w.typ === "wahl") {
+    const s = String(roh).trim().toLowerCase();
+    return w.wahl.some(o => o[0] === s) ? s : null;
+  }
   if (w.typ === "bool") {
     if (typeof roh === "boolean") return roh;
     const s = String(roh).trim().toLowerCase();
@@ -236,22 +428,28 @@ function alsWert(w, roh) {
 
 function pruefe(w, wert) {
   // -> "" (gültig) oder Fehlertext
+  if (w.typ === "wahl")
+    return w.wahl.some(o => o[0] === wert) ? "" : "nicht in der Auswahl";
   if (w.typ === "bool") return typeof wert === "boolean" ? "" : "An oder Aus";
   if (typeof wert !== "number" || !Number.isFinite(wert)) return "keine Zahl";
   if (wert < w.min - 1e-9 || wert > w.max + 1e-9)
     return "erlaubt: " + alsText(w, w.min) + " bis " + alsText(w, w.max);
   if (w.typ === "ganz" && Math.abs(wert - Math.round(wert)) > 1e-9)
     return "nur ganze Zahlen";
+  if ((w.verboten || []).some(v => Math.abs(v - wert) < 1e-9))
+    return alsText(w, wert) + " ist nicht erlaubt";
   return "";
 }
 
 function gleich(w, a, b) {
   if (a === null || b === null) return a === b;
-  return w.typ === "bool" ? a === b : Math.abs(a - b) < 1e-9;
+  return w.typ === "bool" || w.typ === "wahl" ? a === b
+                                               : Math.abs(a - b) < 1e-9;
 }
 
 function zeige(w, wert) {
   if (wert === null) return "–";
+  if (w.typ === "wahl") return (w.wahl.find(o => o[0] === wert) || [0, wert])[1];
   if (w.typ === "bool") return wert ? "An" : "Aus";
   return alsText(w, wert).replace(".", ",").replace("-", "−")
     + (w.einheit ? " " + w.einheit : "");
@@ -335,7 +533,10 @@ function druckLaeuft() {
 function karte(w) {
   const el = document.createElement("div");
   el.className = "card"; el.id = "k-" + w.id;
-  const eing = w.typ === "bool"
+  const eing = w.typ === "wahl"
+    ? `<select data-f="in">${w.wahl.map(o =>
+        `<option value="${o[0]}">${o[1]}</option>`).join("")}</select>`
+    : w.typ === "bool"
     ? `<select data-f="in"><option value="true">An</option>
        <option value="false">Aus</option></select>`
     : `<input data-f="in" type="number" min="${w.min}" max="${w.max}"
@@ -369,10 +570,12 @@ function setzeEingabe(w, wert) {
   const inp = $("#k-" + w.id + " [data-f=in]");
   inp.value = wert === null ? "" : (w.typ === "bool" ? String(wert)
                                                     : alsText(w, wert));
+  if (w.typ === "wahl" && wert !== null) inp.value = wert;
 }
 
 function leseEingabe(w) {
   const v = $("#k-" + w.id + " [data-f=in]").value;
+  if (w.typ === "wahl") return v;
   if (w.typ === "bool") return v === "true";
   return v.trim() === "" ? null : Number(v.replace(",", "."));
 }
@@ -408,8 +611,11 @@ function fuss() {
 function zeichne() {
   const liste = $("#liste"); liste.innerHTML = "";
   const settings = (status.configfile || {}).settings || {};
+  // nach Gruppen ordnen (Reihenfolge = erstes Auftreten in WERTE)
+  const reihe = [...new Set(WERTE.map(w => w.gruppe))];
+  const sortiert = reihe.flatMap(g => WERTE.filter(w => w.gruppe === g));
   let gruppe = null;
-  for (const w of WERTE) {
+  for (const w of sortiert) {
     if (w.gruppe !== gruppe) {
       gruppe = w.gruppe;
       const h = document.createElement("h2");
@@ -419,7 +625,7 @@ function zeichne() {
     const el = $("#k-" + w.id);
     // wirksamer Wert: Moonraker (Klipper schreibt Optionsnamen klein),
     // sonst gilt die Vorgabe des Moduls
-    const sek = settings[w.sektion] || {};
+    const sek = settings[w.sektion.toLowerCase()] || {};
     let aktiv = alsWert(w, sek[w.option.toLowerCase()]);
     if (aktiv === null) aktiv = w.standard;
     let datei = null;
@@ -446,6 +652,10 @@ function zeichne() {
         "Das Modul auf dem Drucker kennt diesen Wert noch nicht.";
     }
   }
+  const ab = WERTE.filter(w => !gleich(w, zustand[w.id].datei, w.standard));
+  $("#anzahl").textContent = WERTE.length + " Werte, davon " + ab.length
+    + " anders als der Standard. ";
+  for (const w of ab) $("#k-" + w.id).classList.add("abweichend");
   fuss();
 }
 

@@ -39,11 +39,14 @@ for (const w of L.WERTE) {
 }
 // 2) z_offset: genau eine Zeile ändert sich, Kommentare/Rest bleiben
 {
-  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: -0.09}]);
+  // Zielwert muss sich vom Stand der Datei unterscheiden (Drucker-Datei kann -0.09 schon haben)
+  const zalt = L.alsWert(W.z_offset, L.findeOption(dateien["printer.cfg"], "k2_prtouch", "z_offset").wert);
+  const zneu = Math.abs(zalt + 0.09) < 1e-9 ? -0.05 : -0.09;
+  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: zneu}]);
   check("z_offset: nur printer.cfg", Object.keys(neu).join() === "printer.cfg", Object.keys(neu));
   const d = diffZeilen(dateien["printer.cfg"], neu["printer.cfg"]);
-  check("z_offset: genau 1 Zeile", d.length === 1 && d[0][2] === "z_offset: -0.09", d);
-  check("z_offset: wieder lesbar", L.alsWert(W.z_offset, L.findeOption(neu["printer.cfg"], "k2_prtouch", "z_offset").wert) === -0.09);
+  check("z_offset: genau 1 Zeile", d.length === 1 && d[0][2] === "z_offset: " + zneu.toFixed(2), d);
+  check("z_offset: wieder lesbar", L.alsWert(W.z_offset, L.findeOption(neu["printer.cfg"], "k2_prtouch", "z_offset").wert) === zneu);
   const zur = L.aendereDateien(neu, [{w: W.z_offset, wert: L.alsWert(W.z_offset, L.findeOption(dateien["printer.cfg"], "k2_prtouch", "z_offset").wert)}]);
   check("z_offset: zurück = Original (bis auf Schreibweise)", diffZeilen(dateien["printer.cfg"], zur["printer.cfg"]).length <= 1);
 }
@@ -66,11 +69,11 @@ for (const w of L.WERTE) {
 }
 // 5) mehrere Änderungen auf einmal, zwei Dateien
 {
-  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: -0.05}, {w: W.pressure_advance, wert: 0.042},
+  const neu = L.aendereDateien(dateien, [{w: W.z_offset, wert: -0.03}, {w: W.pressure_advance, wert: 0.042},
     {w: W.stub_clear_tries, wert: 0}, {w: W.end_print_unload, wert: false}, {w: W.chamber_target, wert: 35}]);
   const d1 = diffZeilen(dateien["printer.cfg"], neu["printer.cfg"] || dateien["printer.cfg"]);
   const d2 = diffZeilen(dateien["k2-module.cfg"], neu["k2-module.cfg"]);
-  check("mehrere: printer.cfg höchstens 3 Zeilen", d1.length >= 2 && d1.length <= 3 && d1.every(x => /^(z_offset: -0\.05|pressure_advance: 0\.042|target_temp: 35)/.test(x[2])), d1);
+  check("mehrere: printer.cfg höchstens 3 Zeilen", d1.length >= 2 && d1.length <= 3 && d1.every(x => /^(z_offset: -0\.03|pressure_advance: 0\.042|target_temp: 35)/.test(x[2])), d1);
   check("mehrere: k2-module.cfg 2 Zeilen", d2.length === 2 && d2.some(x => /^stub_clear_tries: 0/.test(x[2])) && d2.some(x => /^end_print_unload: False/.test(x[2])), d2);
   check("pressure_advance_smooth_time unberührt", !d1.some(x => /smooth_time/.test(x[1])));
 }
@@ -98,6 +101,24 @@ check("Wert lesen", L.alsWert(W.end_print_unload, "True") === true && L.alsWert(
 check("Anzeige", L.zeige(W.z_offset, -0.09) === "−0,09 mm" && L.zeige(W.end_print_unload, true) === "An" && L.zeige(W.recut_tries, null) === "–");
 check("unverändert -> keine Datei", Object.keys(L.aendereDateien(dateien, [{w: W.stub_clear_tries, wert: 3}])).length <= 1);
 check("Stempel", /^\d{8}-\d{6}$/.test(L.stempel(new Date(2026, 11, 7, 23, 5, 9))) && L.stempel(new Date(2026, 11, 7, 23, 5, 9)) === "20261207-230509");
+// 8) Auswahl-Werte, verbotene Zahlen, Makro-Variablen (macros.cfg)
+check("mindestens 30 Werte, IDs eindeutig", L.WERTE.length >= 30 && new Set(L.WERTE.map(w => w.id)).size === L.WERTE.length, L.WERTE.length);
+check("wahl: lesen/prüfen/anzeigen", L.alsWert(W.fanwatch, "Report") === "report" && L.alsWert(W.fanwatch, "x") === null
+  && L.pruefe(W.fanwatch, "act") === "" && L.pruefe(W.fanwatch, "kaputt") !== "" && L.zeige(W.fanwatch, "off") === "Aus" && L.alsText(W.fanwatch, "act") === "act");
+check("verboten: home_verify 1 abgelehnt, 0 und 3 erlaubt", L.pruefe(W.home_verify, 1) !== "" && L.pruefe(W.home_verify, 0) === "" && L.pruefe(W.home_verify, 3) === "");
+{
+  const neu = L.aendereDateien(dateien, [{w: W.hoch_luefter, wert: 40}, {w: W.fanwatch, wert: "act"}]);
+  const d1 = diffZeilen(dateien["macros.cfg"], neu["macros.cfg"]);
+  const d2 = diffZeilen(dateien["k2-module.cfg"], neu["k2-module.cfg"]);
+  check("Makro-Variable: 1 Zeile in macros.cfg", d1.length === 1 && d1[0][2] === "variable_hoch_luefter_max: 40", d1);
+  check("mode nur in [k2_fanwatch], nicht in [k2_mesh_guard]", d2.length === 1 && /^mode: act/.test(d2[0][2])
+    && L.findeOption(neu["k2-module.cfg"], "k2_mesh_guard", "mode").wert === L.findeOption(dateien["k2-module.cfg"], "k2_mesh_guard", "mode").wert, d2);
+}
+for (const w of L.WERTE) {
+  let f = null;
+  for (const n of L.DATEIEN) { const x = L.findeOption(dateien[n], w.sektion, w.option); if (x.zeile >= 0) { f = x; break; } }
+  if (f) check(w.id + ": Wert in der Datei lesbar und gültig", L.alsWert(w, f.wert) !== null && L.pruefe(w, L.alsWert(w, f.wert)) === "", f.wert);
+}
 check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
 
 console.log("ERGEBNIS: " + (fehler ? fehler + " FEHLER" : "ok") + " (" + ok + "/" + (ok + fehler) + " Prüfungen ok)");
