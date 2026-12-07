@@ -165,6 +165,9 @@ Schicht, desto stärker ziehen sich die Ecken hoch („Warping“).
    `END_PRINT` schickt wie das Original `M141 S0`. Das schaltet die Kammerheizung aus und setzt das Kühl-Ziel des
    Abluftlüfters auf 35 °C: Nach PLA/PETG bläst er die warme Kammer auf 35 °C herunter und bleibt dann stehen.
    Nach Hochtemperatur-Material bleibt er stattdessen **aus** (Kühl-Ziel 0), damit die Kammer langsam abkühlt.
+   Nach einem Klipper-Neustart ist er ebenfalls **aus** (`target_temp: 0` in `printer.cfg`, seit 07.12.2026; vorher
+   sprang das Ziel bei jedem Neustart auf 35 °C und der Lüfter lief bei warmer Kammer an). `START_PRINT` bzw.
+   `M141 S0` stellen für PLA/PETG wieder 35 °C ein.
    Schnelles Abkühlen von etwa 50 auf 35 °C, während das Teil noch auf der Platte liegt, erzeugt Spannung im Teil
    (Ecken heben sich, Risse zwischen den Schichten). Konsole: „END_PRINT: Hochtemperatur-Material – Kammerlüfter
    bleibt aus, die Kammer kühlt langsam ab“.
