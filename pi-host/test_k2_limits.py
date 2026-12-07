@@ -1119,12 +1119,13 @@ def test_makros():
         ls, _m = ende(name, 0, 50.0)
         check("%s mit Kammerheizung 50 ohne Merker: Kühl-Ziel 0" % name, tf0 in ls, ls)
         ls, _m = ende(name, 0, 0.0)
-        check("%s nach PLA: nur M141 S0 (Kühlen auf 35 wie Stock)" % name,
-              "M141 S0" in ls and tf0 not in ls, ls)
+        check("%s nach PLA (seit 07.12.2026): M141 S0, danach Kühl-Ziel 0" % name,
+              "M141 S0" in ls and tf0 in ls and ls.index(tf0) > ls.index("M141 S0")
+              and tf35 not in ls, ls)
         kl1 = "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=kammer_langsam VALUE=1"
         check("%s nach ASA: Merker kammer_langsam=1" % name, kl1 in ende(name, 1, 0.0)[0])
-        check("%s nach PLA: Merker kammer_langsam bleibt" % name,
-              kl1 not in ende(name, 0, 0.0)[0])
+        check("%s nach PLA: Merker kammer_langsam=1 (Lüfter bleibt aus)" % name,
+              kl1 in ende(name, 0, 0.0)[0])
 
     # M141 S0 aus der Druckdatei NACH END_PRINT (OrcaSlicer hängt es an,
     # 01.12.2026): nach Hochtemperatur-Material bleibt das Kühl-Ziel 0

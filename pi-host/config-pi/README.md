@@ -178,10 +178,11 @@ Schicht, desto stärker ziehen sich die Ecken hoch („Warping“).
    - OrcaSlicer hängt bei eingeschalteter Kammerregelung hinter `END_PRINT` noch ein eigenes `M141 S0` an. Damit
      das den Lüfter nicht wieder auf 35 °C stellt, setzt `END_PRINT` den Merker `kammer_langsam`: solange er steht,
      lässt `M141 S0` das Kühl-Ziel auf 0 (01.12.2026). `START_PRINT` und jedes `M141` mit S über 0 löschen ihn.
-   - Ein Klipper-Neustart stellt das Kühl-Ziel auf den Wert aus `printer.cfg` (35 °C) zurück; der Merker ist dann weg.
+   - Ein Klipper-Neustart stellt das Kühl-Ziel auf den Wert aus `printer.cfg` (seit 07.12.2026: 0) zurück.
+   - Seit 07.12.2026 gilt das nach **jedem** Druckende und Abbruch, auch nach PLA/PETG (Nutzerwunsch: der Kammerlüfter
+     soll nach dem Druck nicht mehr anlaufen). Konsole: „END_PRINT: Kammerlüfter bleibt nach dem Druck aus“.
    - Der nächste `START_PRINT` ohne Hochtemperatur-Material stellt das Kühl-Ziel wieder auf 35 °C, wenn es auf 0
-     steht und die Kammerheizung aus ist. Ein PLA-Druck ohne `M141` in der Datei wird also weiter gekühlt.
-   - Ein Klipper-Neustart setzt das Kühl-Ziel ebenfalls auf 35 °C (`target_temp` in `printer.cfg`).
+     steht und die Kammerheizung aus ist. Ein PLA-Druck ohne `M141` in der Datei wird also während des Drucks gekühlt.
 5. **Bauteillüfter höchstens 30 %** (`hoch_luefter_max`, ergänzt 17.11.2026). Das Creality-Profil „Generic ASA @K2 Plus“
    kühlt bei Schichten unter 40 s mit bis zu 80 % und an Überhängen mit 80 %. Der Lüfter des K2 ist sehr stark: Die
    Außenwände kühlen dann so schnell ab, dass sie schrumpfen und die Ecken von der Platte ziehen. `M106 P0` (auch ohne
@@ -593,6 +594,18 @@ G-Codes in `[k2_motor]` (`../README.md` §9): `KTWO_MOTOR_HOMING PHASE=BEGIN|END
 2. `G28` mehrmals: keine Stall-Meldung von X/Y; `CALIBRATE_CUT_POS`: nur `cut_edges` steigt.
 3. Ohne Druck, Motoren aktiv: Achse leicht blockieren bzw. Schleppfehler provozieren → Meldung `key789`, danach `KTWO_MOTOR_CLEAR`.
 4. Erst dann `stall_monitor: act`, Neustart; Probedruck mit Hand am Not-Aus.
+
+**Gespeicherter Motorfehler – selbst löschen** (seit 07.12.2026): Ein Motorfehler (z. B. `key789` Schleppfehler, wenn ein
+Druck mitten in der Fahrt abgebrochen wird) bleibt im Motortreiber gespeichert und hält die Stall-Leitung. `G28` scheitert
+dann mit „Endstop stepper_y still triggered after retract“. Damit man das ohne Kenntnis der Interna lösen kann:
+- Die Konsolenzeile des Fehlers endet mit „löschen: KTWO_MOTOR_CLEAR“, und Mainsail öffnet ein **Hinweisfenster** mit
+  Ursache, Abhilfe und den Knöpfen **„Fehler löschen“** (`KTWO_MOTOR_CLEAR`) und – nur ohne laufenden Druck – **„Fehler
+  löschen und Referenzfahrt“** (`KTWO_MOTOR_CLEAR HOME=1`, danach `G28`). Je Motor und Fehlercode erscheint das Fenster
+  einmal, bis gelöscht ist.
+- Scheitert eine Referenzfahrt, solange X oder Y einen gespeicherten Fehler hat, nennt eine rote Zeile die Ursache und
+  das Fenster erscheint erneut.
+- `KTWO_MOTOR_CLEAR` schließt das Fenster nach erfolgreichem Löschen. `HOME=1` wird während eines Drucks abgelehnt.
+- Vorher nachsehen, ob der Kopf frei läuft; klemmt etwas, kommt der Fehler sofort wieder.
 
 ### 7.7 Dual-Z-Lichtschranken (`zalign.cfg`, A10)
 

@@ -3520,7 +3520,8 @@ class K2StallMonitor(object):
     Codes werden NIE automatisch gelöscht (KTWO_MOTOR_CLEAR)."""
 
     def __init__(self, mode, pins, get_ctl, schedule, respond, run_script,
-                 shutdown, print_state, is_paused, respond_error=None):
+                 shutdown, print_state, is_paused, respond_error=None,
+                 prompt=None):
         if mode not in STALL_MONITOR_MODES:
             raise ValueError("stall_monitor muss off|report|act sein: %r" % (mode,))
         self.mode = mode
@@ -3545,6 +3546,68 @@ class K2StallMonitor(object):
         self.pending = []
         self._scheduled = False
         self.halted = False
+        # Hinweisfenster in Mainsail (07.12.2026): prompt(zeilen) gibt
+        # action:prompt_*-Zeilen aus; je Motor und Fehlercode nur einmal, bis
+        # die Codes gelöscht sind (KTWO_MOTOR_CLEAR)
+        self.prompt = prompt
+        self.hilfe_gezeigt = set()
+
+    # --- Hinweisfenster: gespeicherte Motorfehler selbst löschen --------
+    def offene_fehler(self, motors=None):
+        """{motor: [(key, text), …]} der gespeicherten, noch nicht gelöschten
+        Fehlercodes (nur Fehler, keine Warnungen)."""
+        out = {}
+        for m, c in self.codes.items():
+            if motors is not None and m not in motors:
+                continue
+            if c.get("cleared") or not c.get("errors"):
+                continue
+            texte = c.get("error_texts") or []
+            out[m] = [(k, texte[i] if i < len(texte) else "")
+                      for i, k in enumerate(c["errors"])]
+        return out
+
+    def hilfe(self, offen, anlass, immer=False):
+        """Mainsail-Hinweisfenster mit Knöpfen zum Löschen. offen = Ergebnis
+        von offene_fehler(). Ohne immer=True je (Motor, Codes) nur einmal.
+        Wirft nie."""
+        if not offen or self.prompt is None:
+            return False
+        sig = tuple(sorted((m, tuple(k for k, _t in v)) for m, v in offen.items()))
+        if not immer and sig in self.hilfe_gezeigt:
+            return False
+        self.hilfe_gezeigt.add(sig)
+        try:
+            state = str(self.print_state() or "")
+            paused = bool(self.is_paused())
+        except Exception:
+            state, paused = "unbekannt", True
+        im_druck = state in ("printing", "paused") or paused
+        motoren = ", ".join(m.upper() for m in sorted(offen))
+        codes = "; ".join("%s %s" % (m.upper(), ", ".join(
+            ("%s %s" % (k, t)).strip() for k, t in v)) for m, v in sorted(offen.items()))
+        zeilen = ["action:prompt_begin Motorfehler gespeichert (%s)" % motoren,
+                  "action:prompt_text %s" % anlass,
+                  "action:prompt_text Gespeichert: %s." % codes,
+                  "action:prompt_text Solange der Fehler gespeichert ist, meldet der Motor "
+                  "beim Referenzfahren dauernd „Endschalter ausgelöst“ – G28 scheitert "
+                  "mit „still triggered after retract“.",
+                  "action:prompt_text Abhilfe: erst nachsehen, ob der Kopf frei läuft "
+                  "(nichts klemmt, nichts im Weg), dann den Fehler löschen. Von Hand in "
+                  "der Konsole: KTWO_MOTOR_CLEAR, danach G28.",
+                  "action:prompt_button Fehler löschen|KTWO_MOTOR_CLEAR|primary"]
+        if not im_druck:
+            zeilen.append("action:prompt_button Fehler löschen und Referenzfahrt|"
+                          "KTWO_MOTOR_CLEAR HOME=1|secondary")
+        zeilen += ["action:prompt_footer_button Schließen|"
+                   "RESPOND TYPE=command MSG=action:prompt_end|info",
+                   "action:prompt_show"]
+        try:
+            self.prompt(zeilen)
+        except Exception:
+            logging.exception("k2_motor: Hinweisfenster Motorfehler")
+            return False
+        return True
 
     # --- Callback der buttons (Reactor-Hauptthread) ---------------------
     def on_edge(self, motor, eventtime, state):
@@ -3654,7 +3717,8 @@ class K2StallMonitor(object):
         errs = [k or "bit%d" % b for b, k, _t in res["errors"]]
         warns = [k or "bit%d" % b for b, k, _t in res["warnings"]]
         self.codes[m] = {"err_code": res["err_code"], "warning_code": res["warning_code"],
-                         "errors": errs, "warnings": warns}
+                         "errors": errs, "warnings": warns,
+                         "error_texts": [t for _b, _k, t in res["errors"]]}
         for b, k, t in res["errors"]:
             self._say('{"code":"%s","msg":"error_code %s motor_%s: %s (Bit %d)"}'
                       % (k, res["err_code"], m, t, b), error=True)
@@ -3668,8 +3732,13 @@ class K2StallMonitor(object):
             self._act(m, "Flanke %s ohne Code (8x00) – nur gemeldet" % where)
             return
         if self.mode != "act":
-            self._act(m, "%s: %s – nur gemeldet (stall_monitor: report)" % (where, codes),
+            self._act(m, "%s: %s – nur gemeldet (stall_monitor: report)%s" % (
+                where, codes, " – löschen: KTWO_MOTOR_CLEAR" if errs else ""),
                       error=bool(errs))
+            if errs:
+                self.hilfe(self.offene_fehler([m]),
+                           "Motor %s hat einen Fehler gemeldet (Druckstatus %s)."
+                           % (m.upper(), self.print_state()))
             return
         state = self.print_state()
         printing = state == "printing"
@@ -3703,6 +3772,9 @@ class K2StallMonitor(object):
                          "KTWO_MOTOR_CLEAR)" % (where, codes, "Motoren aus (M84)" if ok
                                                 else "M84 FEHLGESCHLAGEN", state),
                       error=True)
+            self.hilfe(self.offene_fehler([m]),
+                       "Motor %s hat einen Fehler gemeldet, die Motoren sind aus (M84)."
+                       % m.upper())
             return
         if printing and not paused:
             ok = self._script(m, "PAUSE")
@@ -3792,7 +3864,8 @@ class PrinterK2Motor:
             respond_error=lambda t: self.konsole.fehler(t, log=False),
             run_script=self.gcode.run_script,
             shutdown=self._stall_shutdown,
-            print_state=self._print_state, is_paused=self._is_paused)
+            print_state=self._print_state, is_paused=self._is_paused,
+            prompt=self._prompt)
         if self.stall.mode != "off":
             self._register_stall_buttons(config)
         self.printer.register_event_handler("klippy:connect", self.handle_connect)
@@ -3913,6 +3986,16 @@ class PrinterK2Motor:
             raise config.error("[k2_motor] Stall-Überwachung (buttons) nicht "
                                "einrichtbar: %s (stall_monitor: off schaltet sie ab)"
                                % (exc,))
+
+    def _prompt(self, zeilen):
+        """Mainsail-Hinweisfenster (action:prompt_*), wie k2_box beim
+        Filamentende. Wirft nie."""
+        for z in zeilen:
+            try:
+                self.gcode.respond_info(z)
+            except Exception:
+                logging.exception("k2_motor: Hinweisfenster")
+                return
 
     def _stall_shutdown(self, msg):
         self.printer.invoke_shutdown(msg)
@@ -4309,6 +4392,10 @@ class PrinterK2Motor:
         danach 0C [0b] zur Kontrolle. SCHREIBEND: nur mit allow_write: True
         (kein G-Code-Override). Bleiben Codes stehen -> G-Code-Fehler."""
         raw = str(gcmd.get("MOTOR", "all")).strip().lower()
+        home = bool(gcmd.get_int("HOME", 0))
+        if home and (self._print_state() in ("printing", "paused") or self._is_paused()):
+            raise gcmd.error("[k2_motor] HOME=1 nicht während eines Drucks – nur "
+                             "KTWO_MOTOR_CLEAR ohne HOME, nichts gesendet")
         closed = list(self.cfg.get("motor_closed_loop", []))
         if raw in ("all", "0", "alle"):
             motors = closed
@@ -4347,6 +4434,13 @@ class PrinterK2Motor:
             raise gcmd.error("[k2_motor] Codes löschen: %s" % " | ".join(
                 errors + (["Codes bestehen weiter (Ursache besteht?): " + "; ".join(still)]
                           if still else [])))
+        # gelöscht: Hinweisfenster schließen, Fenster darf wieder erscheinen
+        self.stall.hilfe_gezeigt.clear()
+        gcmd.respond_info("action:prompt_end")
+        gcmd.respond_info("[k2_motor] Motorfehler gelöscht%s" % (
+            " – Referenzfahrt (G28)" if home else ""))
+        if home:
+            self.gcode.run_script_from_command("G28")
 
     def cmd_homing(self, gcmd):
         """KTWO_MOTOR_HOMING PHASE=BEGIN|END – Stock-Folge rund um G28 X/Y."""
@@ -4393,6 +4487,23 @@ class PrinterK2Motor:
                     (" | FEHLER: " + " | ".join(errors)) if errors else ""))
         except Exception:
             pass
+        # 07.12.2026: ein gespeicherter Motorfehler (z. B. key789 nach einem
+        # Abbruch) hält die Stall-Leitung, G28 meldet dann nur „still
+        # triggered after retract“ -> Ursache und Abhilfe nennen
+        try:
+            offen = self.stall.offene_fehler(("x", "y"))
+            if offen:
+                self.konsole.fehler(
+                    "[k2_motor] Referenzfahrt gescheitert: Motor %s hat noch einen "
+                    "gespeicherten Fehler (%s) – löschen mit KTWO_MOTOR_CLEAR, dann G28"
+                    % (", ".join(m.upper() for m in sorted(offen)),
+                       ", ".join(sorted({k for v in offen.values() for k, _t in v}))),
+                    log=False)
+                self.stall.hilfe(offen, "Die Referenzfahrt ist gescheitert, weil ein "
+                                 "gespeicherter Motorfehler die Endschalter-Meldung "
+                                 "festhält.", immer=True)
+        except Exception:
+            logging.exception("k2_motor: Hinweis nach Homing-Abbruch")
 
     # --- Schnittpositions-Kalibrierung -----------------------------------
     def _cut_cal_params(self):

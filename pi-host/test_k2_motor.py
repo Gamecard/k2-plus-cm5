@@ -2547,6 +2547,54 @@ def test_stall_clear():
     return "Sperre ohne Frame; 4x RS485 + E transparent 0C [05] + Kontrolle; Rest-Code -> Fehler"
 
 
+def test_stall_hilfe():
+    """07.12.2026: gespeicherter Motorfehler -> Hinweisfenster mit Knöpfen (je
+    Code einmal), beim Homing-Abbruch Ursache + Fenster, KTWO_MOTOR_CLEAR
+    schließt es; HOME=1 fährt danach G28, im Druck abgelehnt."""
+    # 1. report, kein Druck: Fenster mit beiden Knöpfen, nur einmal
+    printer, obj, bus, fmcu, ctl = _stall_huelle(allow=True, state="cancelled")
+    bus.prot[0x81] = ERR_SCHLEPP
+    _edge(printer, "x")
+    infos = printer.gcode.infos
+    assert any("löschen: KTWO_MOTOR_CLEAR" in z for z in infos), infos
+    assert sum("action:prompt_begin" in z for z in infos) == 1, infos
+    assert any("Gespeichert: X key789 Schleppfehler" in z for z in infos), infos
+    assert any("prompt_button Fehler löschen|KTWO_MOTOR_CLEAR|primary" in z for z in infos), infos
+    assert any("KTWO_MOTOR_CLEAR HOME=1" in z for z in infos), infos
+    assert any("action:prompt_show" in z for z in infos), infos
+    _edge(printer, "x")
+    assert sum("action:prompt_begin" in z for z in printer.gcode.infos) == 1, "Fenster doppelt"
+    _no_clear(bus, fmcu)
+    # 2. im Druck: Fenster ohne Referenzfahrt-Knopf
+    p2, o2, b2, f2, c2 = _stall_huelle(allow=True, state="printing")
+    b2.prot[0x82] = ERR_SCHLEPP
+    _edge(p2, "y")
+    assert any("action:prompt_begin" in z for z in p2.gcode.infos), p2.gcode.infos
+    assert not any("HOME=1" in z for z in p2.gcode.infos), p2.gcode.infos
+    _expect_cmd_error(o2.cmd_clear, {"HOME": 1}, "nicht während eines Drucks")
+    # 3. Homing-Abbruch mit gespeichertem Fehler: rote Ursache + Fenster (immer)
+    obj.cmd_homing(FakeKGcmd({"PHASE": "BEGIN"}))
+    n = sum("action:prompt_begin" in z for z in printer.gcode.infos)
+    printer.send_event("gcode:command_error")
+    infos = printer.gcode.infos
+    assert any(z.startswith("!! [k2_motor] Referenzfahrt gescheitert: Motor X")
+               and "KTWO_MOTOR_CLEAR" in z for z in infos), infos
+    assert sum("action:prompt_begin" in z for z in infos) == n + 1, infos
+    # 4. Löschen mit HOME=1: Fenster zu, danach G28; Fenster darf wieder kommen
+    bus.prot[0x81] = bytes(8)
+    g = FakeKGcmd({"HOME": 1})
+    obj.cmd_clear(g)
+    assert "action:prompt_end" in g.infos and printer.gcode.scripts[-1] == "G28", \
+        (g.infos, printer.gcode.scripts)
+    assert obj.stall.offene_fehler() == {} and not obj.stall.hilfe_gezeigt
+    # 5. Homing-Abbruch ohne gespeicherten Fehler: kein Fenster
+    obj.cmd_homing(FakeKGcmd({"PHASE": "BEGIN"}))
+    n = sum("action:prompt_begin" in z for z in printer.gcode.infos)
+    printer.send_event("gcode:command_error")
+    assert sum("action:prompt_begin" in z for z in printer.gcode.infos) == n
+    return "Fenster einmal, im Druck ohne G28-Knopf, Homing-Abbruch mit Ursache, CLEAR HOME=1 -> G28"
+
+
 # =====================================================================
 # Runner
 # =====================================================================
@@ -3597,6 +3645,7 @@ TESTS = [
     ("Stall: act (Shutdown/M84/PAUSE/E)", test_stall_act),
     ("Stall: Reentrancy-Sperre", test_stall_reentrancy),
     ("Stall: KTWO_MOTOR_CLEAR", test_stall_clear),
+    ("Stall: Hinweisfenster Motorfehler", test_stall_hilfe),
     ("FORCE_MOVE-Sperre vor Motor-Init", test_force_move_lock),
     ("Kal.-Sicherung: Lesefolge nur lesend, 77 IDs", test_cal_snapshot),
     ("Kal.-Sicherung: Plausibilität + Vergleich", test_cal_plausi_vergleich),
