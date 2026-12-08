@@ -665,6 +665,27 @@ function testGcode(o) {
   const linie = (x, y, qx, qy, v) => a("G1 X" + qx.toFixed(3) + " Y"
     + qy.toFixed(3) + " E" + e(Math.hypot(qx - x, qy - y)).toFixed(5)
     + " F" + (v * 60));
+  // Nummer als erhabene Ziffer auf dem Feld (zweite Schicht, vorn links):
+  // bleibt lesbar, wenn sich die Folie von der Platte löst
+  const ZB = 8, ZH = 14, ZRAND = 6, V_ZIFFER = 30;
+  const SEG = {a: [0, 1, 1, 1], b: [1, 1, 1, 0.5], c: [1, 0.5, 1, 0],
+               d: [1, 0, 0, 0], e: [0, 0, 0, 0.5], f: [0, 0.5, 0, 1],
+               g: [0, 0.5, 1, 0.5]};
+  const ZIFFERN = {1: "bc", 2: "abged", 3: "abgcd", 4: "fgbc", 5: "afgcd",
+                   6: "afedcg", 7: "abc", 8: "abcdefg", 9: "gfabcd"};
+  const ziffer = (nr, xa, ya, z) => {
+    for (const seg of (ZIFFERN[nr] || "")) {
+      const [fx0, fy0, fx1, fy1] = SEG[seg];
+      const px = xa + fx0 * ZB, py = ya + fy0 * ZH;
+      const qx = xa + fx1 * ZB, qy = ya + fy1 * ZH;
+      const waag = Math.abs(qy - py) < 1e-9;
+      const dx = waag ? 0 : ABSTAND, dy = waag ? ABSTAND : 0;
+      fahrt(px, py, z);
+      linie(px, py, qx, qy, V_ZIFFER);
+      linie(qx, qy, qx + dx, qy + dy, V_ZIFFER);
+      linie(qx + dx, qy + dy, px + dx, py + dy, V_ZIFFER);
+    }
+  };
   const n = zug.length, gesamt = n * FELD_B + (n - 1) * LUECKE;
   const links = MITTE_X - gesamt / 2;
   const y0 = MITTE_Y - FELD_T / 2, y1 = MITTE_Y + FELD_T / 2;
@@ -726,6 +747,7 @@ function testGcode(o) {
       }
       c += schritt;
     }
+    ziffer(i + 1, xa + ZRAND, y0 + ZRAND, z + SCHICHT);
     a("EXCLUDE_OBJECT_END NAME=feld_" + (i + 1));
   });
   a("G1 Z5 F600");
@@ -1073,8 +1095,9 @@ function zeichneAssistent() {
           stehen schon passend da und lassen sich ändern.</li>
       <li>Druckplatte leer machen, dann <b>Testdruck starten</b>
           (rund 10 Minuten plus Aufheizen).</li>
-      <li>Felder ansehen: Feld 1 ist links, vor jedem Feld stehen so viele
-          Striche wie seine Nummer. Dann unten das beste Feld anklicken.</li>
+      <li>Felder ansehen: Auf jedem Feld steht seine Nummer als erhabene
+          Ziffer (Feld 1 ist links). Erst heiß ansehen, dann abkühlen lassen
+          und noch einmal ansehen. Dann unten das beste Feld anklicken.</li>
       <li><b>Änderungen speichern</b> und <b>Klipper neu starten</b>.</li>
     </ol>
     <div class="felder">
@@ -1088,12 +1111,15 @@ function zeichneAssistent() {
     <p style="margin:16px 0 0"><b>Nach dem Druck: Welches Feld ist am schönsten?</b></p>
     <div class="wahl" id="as-wahl">${TEST_ZUGABEN.map((z, i) =>
       `<button data-i="${i}">Feld ${i + 1}<small>${vz(z)} mm</small></button>`).join("")}</div>
-    <p class="hinweis">Am schönsten = glatte, geschlossene Fläche. <b>Wellen
-    oder raue Streifen</b>: Düse zu tief, das bessere Feld liegt weiter
-    rechts. <b>Einzelne Bahnen mit Lücken dazwischen</b> oder die Fläche
-    löst sich: Düse zu hoch, das bessere Feld liegt weiter links. Sind zwei
-    Felder gleich gut, nimm das mit der kleineren Nummer (haftet besser).
-    Ist Feld 1 oder Feld 5 das beste, danach den Test noch einmal fahren.</p>
+    <p class="hinweis">Am schönsten = glatt UND auch kalt noch eine
+    geschlossene Fläche. <b>Heiß: Wellen oder raue Streifen</b> heißt Düse
+    zu tief, das bessere Feld hat eine höhere Nummer. <b>Kalt: die Bahnen
+    gehen auseinander</b> oder lassen sich einzeln abziehen heißt Düse zu
+    hoch, das bessere Feld hat eine kleinere Nummer. Dass sich so eine
+    dünne Folie beim Abkühlen wölbt und von der Platte löst, ist normal und
+    zählt nicht. Sind zwei Felder gleich gut, nimm das mit der kleineren
+    Nummer (haftet besser). Ist Feld 1 oder Feld 5 das beste, danach den
+    Test noch einmal fahren.</p>
     <p class="hinweis" id="as-info"></p>`;
   const setze = () => {
     const v = TEST_MATERIAL[$("#as-mat").value];

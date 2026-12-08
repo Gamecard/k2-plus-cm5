@@ -11,7 +11,9 @@ einem Abbruch bleibt also nichts verstellt.
 Aufruf: erste_schicht.py AUSGABE.gcode [WERKZEUG=2] [DUESE=220] [BETT=50]
         [KAMMER=0] [ACCEL=500] [PA=0] [MATERIAL=PLA]
 ASA wie Profil „ASA+ DXC-2“: erste_schicht.py X.gcode 0 260 100 55 2000 0.037 ASA
-Feld n hat vorn n kurze Striche. Feld 1 = links."""
+Feld n hat vorn n kurze Striche und trägt seine Nummer als erhabene Ziffer
+(zweite Schicht, vorn links auf dem Feld) – so bleibt sie lesbar, wenn sich
+die Folie von der Platte löst. Feld 1 = links."""
 import math
 import sys
 
@@ -37,6 +39,15 @@ FIL = math.pi * (1.75 / 2) ** 2
 QUER = (BREITE - SCHICHT) * SCHICHT + math.pi * (SCHICHT / 2) ** 2
 ABSTAND = BREITE - SCHICHT * (1 - math.pi / 4)
 
+# Ziffer auf dem Feld: Sieben-Segment-Striche, 8 x 14 mm, vorn links mit 6 mm
+# Rand; oben = +Y (von vorn lesbar). Je Segment zwei Bahnen nebeneinander.
+ZIFFER_B, ZIFFER_H, ZIFFER_RAND, V_ZIFFER = 8.0, 14.0, 6.0, 30.0
+SEGMENTE = {  # (x0, y0, x1, y1) in Anteilen von Breite/Höhe
+    "a": (0, 1, 1, 1), "b": (1, 1, 1, 0.5), "c": (1, 0.5, 1, 0), "d": (1, 0, 0, 0),
+    "e": (0, 0, 0, 0.5), "f": (0, 0.5, 0, 1), "g": (0, 0.5, 1, 0.5)}
+ZIFFERN = {1: "bc", 2: "abged", 3: "abgcd", 4: "fgbc", 5: "afgcd",
+           6: "afedcg", 7: "abc", 8: "abcdefg", 9: "gfabcd"}
+
 L = []
 a = L.append
 summe = {"e": 0.0, "weg": 0.0}
@@ -57,6 +68,20 @@ def fahrt(x, y, z):
 
 def linie(x, y, qx, qy, v):
     a("G1 X%.3f Y%.3f E%.5f F%d" % (qx, qy, e(math.hypot(qx - x, qy - y)), v * 60))
+
+
+def ziffer(nr, xa, ya, z):
+    """Ziffer nr als erhabene Striche in der Höhe z (Unterkante links xa/ya)."""
+    for seg in ZIFFERN.get(nr, ""):
+        fx0, fy0, fx1, fy1 = SEGMENTE[seg]
+        px, py = xa + fx0 * ZIFFER_B, ya + fy0 * ZIFFER_H
+        qx, qy = xa + fx1 * ZIFFER_B, ya + fy1 * ZIFFER_H
+        # zweite Bahn um eine Bahnbreite versetzt (senkrecht zum Strich)
+        dx, dy = (0.0, ABSTAND) if abs(qy - py) < 1e-9 else (ABSTAND, 0.0)
+        fahrt(px, py, z)
+        linie(px, py, qx, qy, V_ZIFFER)
+        linie(qx, qy, qx + dx, qy + dy, V_ZIFFER)
+        linie(qx + dx, qy + dy, px + dx, py + dy, V_ZIFFER)
 
 
 n = len(ZUGABEN)
@@ -132,6 +157,8 @@ for i, ((xa, xb), zug) in enumerate(zip(felder, ZUGABEN)):
             pos = q
             hin = not hin
         c += schritt
+    # Nummer als erhabene Ziffer auf dem Feld (zweite Schicht)
+    ziffer(i + 1, xa + ZIFFER_RAND, y0 + ZIFFER_RAND, z + SCHICHT)
     a("EXCLUDE_OBJECT_END NAME=feld_%d" % (i + 1))
 
 a("G1 Z5 F600")

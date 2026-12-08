@@ -51,8 +51,11 @@ Seite trägt die Korrektur für dieses Material ein.
 - Die Seite erzeugt die Testdatei selbst, lädt sie nach `gcodes/` hoch und startet sie erst nach der Rückfrage,
   ob die Druckplatte leer ist. Vorlage ist [`../kalibrierung/erste_schicht.py`](../kalibrierung/erste_schicht.py);
   der Test vergleicht beide Ausgaben Zeile für Zeile.
-- Wellen oder raue Streifen: Düse zu tief, das bessere Feld liegt weiter rechts. Lücken zwischen den Bahnen:
-  Düse zu hoch, das bessere Feld liegt weiter links.
+- Jedes Feld trägt seine Nummer als erhabene Ziffer (zweite Schicht, vorn links), damit man es auch erkennt, wenn
+  sich die dünne Folie von der Platte gelöst hat.
+- Zweimal ansehen: heiß (Wellen oder raue Streifen = Düse zu tief, das bessere Feld hat eine höhere Nummer) und
+  abgekühlt (Bahnen gehen auseinander = Düse zu hoch, das bessere Feld hat eine kleinere Nummer). Dass sich die
+  Folie beim Abkühlen wölbt, ist normal und zählt nicht.
 - Liegt das beste Feld am Rand (Feld 1 oder 5), den Test nach dem Speichern noch einmal fahren.
 
 ## Tests

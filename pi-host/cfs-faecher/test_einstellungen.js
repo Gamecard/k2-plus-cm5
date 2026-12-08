@@ -184,6 +184,25 @@ for (const w of L.WERTE) {
       if (t[0] === "Y") { ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); }
       if (t[0] === "Z") { zmin = Math.min(zmin, v); zmax = Math.max(zmax, v); }
       if (t[0] === "E") esum += v; } }
+  // erhabene Ziffer je Feld: zweite Schicht (Feld-Z + 0,2), innerhalb des Felds
+  {
+    let feld = 0, x = 0, y = 0, z = 0; const zif = {};
+    for (const ln of zeilen) {
+      if (ln.startsWith("EXCLUDE_OBJECT_START")) feld = Number(ln.split("_").pop());
+      if (ln.startsWith("EXCLUDE_OBJECT_END")) feld = 0;
+      if (!ln.startsWith("G1")) continue;
+      let nx = x, ny = y, nz = z, hatE = false;
+      for (const t of ln.split(" ").slice(1)) { const v = Number(t.slice(1));
+        if (t[0] === "X") nx = v; if (t[0] === "Y") ny = v; if (t[0] === "Z") nz = v; if (t[0] === "E") hatE = true; }
+      const zfeld = 0.2 + L.TEST_ZUGABEN[feld - 1];
+      if (feld && hatE && nz > zfeld + 0.1) (zif[feld] = zif[feld] || []).push([x, y, nx, ny, nz]);
+      x = nx; y = ny; z = nz;
+    }
+    const striche = {1: 2, 2: 5, 3: 5, 4: 4, 5: 5};
+    check("Ziffer auf jedem Feld: Strichzahl 1–5 stimmt", [1, 2, 3, 4, 5].every(f => zif[f] && zif[f].length === striche[f] * 3), Object.keys(zif).map(f => zif[f].length));
+    check("Ziffer liegt eine Schicht über dem Feld und im Feld", [1, 2, 3, 4, 5].every(f => { const xa = 17.5 + (f - 1) * 65, zf = 0.2 + L.TEST_ZUGABEN[f - 1];
+      return zif[f].every(s => Math.abs(s[4] - (zf + 0.2)) < 1e-6 && Math.min(s[0], s[2]) >= xa + 5.9 && Math.max(s[0], s[2]) <= xa + 15 && Math.min(s[1], s[3]) >= 145.9 && Math.max(s[1], s[3]) <= 161); }));
+  }
   check("Testdatei bleibt im Bett (X 0..345, Y 0..345) und Z 0,14..5", xmin >= 0 && xmax <= 345 && ymin >= 0 && ymax <= 345 && zmin >= 0.139 && zmax <= 5.001, [xmin, xmax, ymin, ymax, zmin, zmax]);
   check("Testdatei: Filament 1,5 bis 2,1 m", esum > 1500 && esum < 2100, esum);
   check("Testdatei: Start/Ende/Werkzeug/Material", zeilen.includes("START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50") && zeilen.includes("T2") && zeilen.includes("END_PRINT") && zeilen.includes("; filament_type = PLA") && !g.includes("M191"));
