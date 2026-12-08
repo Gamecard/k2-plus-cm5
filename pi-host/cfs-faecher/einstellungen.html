@@ -260,7 +260,7 @@ const WERTE = [
   {id: "kurve_220", gruppe: "Erste Schicht",
    titel: "Grundwert: Zugabe bei 220 °C (PLA)",
    sektion: "k2_nozzle_tempcomp", option: "kurve_220", typ: "zahl",
-   min: 0, max: 0.2, schritt: 0.005, einheit: "mm", standard: 0.05,
+   min: 0, max: 0.2, schritt: 0.001, einheit: "mm", standard: 0.05,
    braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
    aktiv: s => s.k2_nozzle_tempcomp.kurve_220,
    text: "So viel höher fährt die Düse in der ersten Schicht, wenn mit "
@@ -271,7 +271,7 @@ const WERTE = [
   {id: "kurve_260", gruppe: "Erste Schicht",
    titel: "Grundwert: Zugabe bei 260 °C (ASA/ABS)",
    sektion: "k2_nozzle_tempcomp", option: "kurve_260", typ: "zahl",
-   min: 0, max: 0.2, schritt: 0.005, einheit: "mm", standard: 0.09,
+   min: 0, max: 0.2, schritt: 0.001, einheit: "mm", standard: 0.091,
    braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
    aktiv: s => s.k2_nozzle_tempcomp.kurve_260,
    text: "Wie oben, für 260 °C Düsentemperatur. Der Zuschlag wirkt nur in "

@@ -133,6 +133,10 @@ for (const w of L.WERTE) {
   check("genau 2 Zeilen mehr, sonst nichts", z.length === ohne["k2-module.cfg"].split("\n").length + 2 && Object.keys(neu).join() === "k2-module.cfg");
   const neu2 = L.aendereDateien(neu, [{w: W.material_pla, wert: 0.03}]);
   check("vorhandene Materialzeile wird ersetzt, nicht verdoppelt", (neu2["k2-module.cfg"].match(/^material_pla:/mg) || []).length === 1 && /^material_pla: 0\.03$/m.test(neu2["k2-module.cfg"]));
+  // Standard muss dem entsprechen, was das Modul ohne Eintrag meldet (Stock-Kurve 0,04996 / 0,09076),
+  // sonst zeigt die Seite eine Änderung an, die es nicht gibt
+  check("Standard der Kurve = gerundeter Stock-Wert", L.alsText(W.kurve_220, 0.04996) === L.alsText(W.kurve_220, W.kurve_220.standard)
+    && L.alsText(W.kurve_260, 0.09076) === L.alsText(W.kurve_260, W.kurve_260.standard), [W.kurve_220.standard, W.kurve_260.standard]);
   check("braucht: nur mit neuem Modul", W.kurve_220.braucht({k2_nozzle_tempcomp: {enabled: true}}) === false && W.kurve_220.braucht({k2_nozzle_tempcomp: {materials: {}}}) === true && W.material_asa.braucht({}) === false);
   check("aktiv: Kurve und Material aus dem Modulstatus", W.kurve_220.aktiv({k2_nozzle_tempcomp: {kurve_220: 0.04996}}) === 0.04996 && W.material_pla.aktiv({k2_nozzle_tempcomp: {materials: {pla: -0.02}}}) === -0.02 && W.material_asa.aktiv({k2_nozzle_tempcomp: {materials: {}}}) === 0);
 }
