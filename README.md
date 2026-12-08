@@ -193,6 +193,7 @@ eine eigene Leak-Muster-Liste für `pack.sh`).
 | [`BOOTSTART-WERKZEUG.md`](BOOTSTART-WERKZEUG.md) | `k2-bootstart`: Geräte aus dem Bootloader in die App starten (Gerätetest offen, Standard aus) |
 | [`pi-host/`](pi-host/README.md) | Klipper-Module `k2_*.py`, Offline-Tests `test_k2_*.py`, je Modul eine `README-k2_*.md` |
 | [`pi-host/config-pi/`](pi-host/config-pi/README.md) | Klipper-Konfiguration des K2 Plus (`printer.cfg`, Makros, Module, Homing, Z-Ausrichtung) mit Bedienhinweisen |
+| [`pi-host/cfs-faecher/`](pi-host/cfs-faecher/README.md) | Web-Seiten auf dem Pi: „CFS-Fächer“ (Farbe/Material je Fach) und „Drucker-Werte“ (Werte mit Erklärung und Standard ändern, Kurve des Düsenabstands, Assistent für den Erste-Schicht-Test) |
 | [`pi-host/install/`](pi-host/install/README.md) | `pack.sh` (Paket bauen), `install.sh`/`uninstall.sh`, `k2-identify.py`, `k2-bootstart.py`, Start-Wächter, Creality-Brücke, Web-Anpassungen, Tests |
 | [`pi-host/traeger-alpha1/`](pi-host/traeger-alpha1/README-traeger-alpha1.md) | Softwarepaket für die Trägerplatine (am Träger in Betrieb) |
 | [`pi-host/kiosk/`](pi-host/kiosk/LIESMICH.md) | Mainsail im Vollbild auf dem DSI-Display (cage + Chromium), Display nach 10 min ohne Berührung dunkel, Aufwecken per Touch |
