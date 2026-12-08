@@ -1,0 +1,4 @@
+# Touch des DSI-Displays um 180 Grad drehen (passend zu K2_KIOSK_DREHUNG=180 in k2-kiosk.service).
+# Ziel: /etc/udev/rules.d/99-k2-touch-drehung.rules; wirkt, sobald cage das Gerät neu öffnet.
+# 90 Grad: "0 1 0 -1 0 1", 270 Grad: "0 -1 1 1 0 0".
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="*generic ft5x06*", ENV{LIBINPUT_CALIBRATION_MATRIX}="-1 0 1 0 -1 1"

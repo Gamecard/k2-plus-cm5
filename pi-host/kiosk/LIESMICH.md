@@ -153,3 +153,21 @@ sudo systemctl daemon-reload && sudo systemctl restart k2-display-ruhe
 sudo rm /run/systemd/system/k2-display-ruhe.service.d/test.conf
 sudo systemctl daemon-reload && sudo systemctl restart k2-display-ruhe
 ```
+
+## Display um 180 Grad drehen (09.12.2026)
+
+Bild und Touch werden getrennt gedreht, beides ist nötig:
+
+- **Bild:** Drop-in `/etc/systemd/system/k2-kiosk.service.d/drehung.conf` mit `Environment=K2_KIOSK_DREHUNG=180`.
+  `kiosk-start.sh` ruft damit vor dem Browser `wlr-randr --output <Ausgang> --transform 180` auf (cage kennt das
+  Ausgabe-Protokoll). Andere Werte: `90`, `270`, `normal`.
+- **Touch:** udev-Regel `99-k2-touch-drehung.rules` nach `/etc/udev/rules.d/` (Kalibriermatrix `-1 0 1 0 -1 1` für
+  den ft5x06-Touch). Wirkt, sobald cage das Gerät neu öffnet, also nach `sudo systemctl restart k2-kiosk`.
+- Prüfen: `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wlr-randr` zeigt `Transform: 180`;
+  `udevadm info /dev/input/event1 | grep CALIBRATION`.
+- Zurück: Drop-in und Regel löschen, `sudo udevadm control --reload`, `sudo systemctl daemon-reload`,
+  `sudo systemctl restart k2-kiosk`.
+
+Am 09.12.2026 am Gerät eingerichtet; das Bild steht laut `wlr-randr` auf 180, ob der Touch stimmt, prüft nur ein Tipp
+aufs Display. Beim Neustart hing der alte cage (antwortete nicht mehr, systemd beendete ihn nach 90 s).
+`install.sh` richtet die Drehung noch nicht ein.
