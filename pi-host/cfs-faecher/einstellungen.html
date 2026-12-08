@@ -72,6 +72,36 @@
            padding: 10px 16px; display: none; max-width: 90vw; z-index: 5; }
   #toast.err { border-color: var(--err); }
   #toast.ok { border-color: var(--ok); }
+  /* Kurvenbild (08.12.2026): Farben mit validate_palette.js gegen #1e1e1e geprüft */
+  .card.bild { display: block; --s1: #338ced; --s2: #e76624; }
+  .bild svg { width: 100%; height: auto; display: block; }
+  .bild .achse { stroke: #4a4a4a; stroke-width: 1; }
+  .bild .gitter { stroke: #2e2e2e; stroke-width: 1; }
+  .bild text { fill: var(--muted); font: 12px Roboto, "Segoe UI", system-ui, sans-serif; }
+  .bild text.wert { fill: var(--text); }
+  .bild .linie { fill: none; stroke: var(--s1); stroke-width: 2; }
+  .bild .punkt1 { fill: var(--s1); stroke: var(--card); stroke-width: 2; }
+  .bild .punkt2 { fill: var(--s2); stroke: var(--card); stroke-width: 2; }
+  .bild .steg { stroke: var(--s2); stroke-width: 1; stroke-dasharray: 3 3; }
+  .bild .lot { stroke: #777; stroke-width: 1; display: none; }
+  .bild .legende { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px;
+                   color: var(--text); margin: 4px 0 8px; align-items: center; }
+  .bild .legende i { display: inline-block; vertical-align: middle;
+                     margin-right: 6px; }
+  .bild .legende .l1 { width: 18px; height: 2px; background: var(--s1); }
+  .bild .legende .l2 { width: 10px; height: 10px; border-radius: 50%;
+                       background: var(--s2); }
+  .bild .tipp { position: absolute; pointer-events: none; display: none;
+                background: var(--card2); border: 1px solid var(--line);
+                border-radius: 4px; padding: 6px 9px; font-size: 13px;
+                white-space: nowrap; z-index: 3; }
+  .bild .rahmen { position: relative; }
+  .bild details { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .bild table { border-collapse: collapse; margin-top: 6px; }
+  .bild td, .bild th { padding: 2px 12px 2px 0; text-align: right;
+                       font-weight: 400; }
+  .bild th { color: var(--muted); }
+  .bild td { color: var(--text); }
   @media (max-width: 700px) { .card { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -569,6 +599,28 @@ function aendereDateien(dateien, aenderungen) {
   return neu;
 }
 
+// Kurve wie im Modul k2_nozzle_tempcomp: Zuschlag = a·ΔT² + c über der
+// Antast-Temperatur (ΔT = Düse − 140 °C), darunter 0, begrenzt auf 0 … 0,2.
+const KURVE_REF = 140, KURVE_T1 = 220, KURVE_T2 = 260;
+// übliche Drucktemperatur je Material – nur für die Lage der Punkte im Bild
+const MATERIAL_TEMP = {pla: 220, petg: 240, abs: 250, asa: 260, tpu: 230,
+                       pc: 270, pa: 270};
+
+function kurve(k1, k2) {
+  const d1 = KURVE_T1 - KURVE_REF, d2 = KURVE_T2 - KURVE_REF;
+  const a = (k2 - k1) / (d2 * d2 - d1 * d1), c = k1 - a * d1 * d1;
+  const max = Math.min(0.2, Math.max(0.181, k1, k2));
+  return t => {
+    const dt = t - KURVE_REF;
+    if (dt <= 0) return 0;
+    return Math.max(0, Math.min(max, a * dt * dt + c));
+  };
+}
+
+function summe(grund, zusatz) {
+  return Math.max(-0.10, Math.min(0.20, grund + zusatz));
+}
+
 function stempel(d) {
   const p = n => String(n).padStart(2, "0");
   return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-"
@@ -676,6 +728,7 @@ function geaendert(w) {
   z.fehler = !!fehler;
   el.classList.toggle("dirty", z.dirty);
   fuss();
+  if (w.sektion === "k2_nozzle_tempcomp") zeichneKurve();
 }
 
 function fuss() {
@@ -708,6 +761,11 @@ function zeichne() {
       h.className = "gruppe"; h.textContent = gruppe; liste.appendChild(h);
     }
     liste.appendChild(karte(w));
+    if (w.id === "kurve_260") {
+      const b = document.createElement("div");
+      b.className = "card bild"; b.id = "kurvenbild";
+      liste.appendChild(b);
+    }
     const el = $("#k-" + w.id);
     // wirksamer Wert: Moonraker (Klipper schreibt Optionsnamen klein),
     // sonst gilt die Vorgabe des Moduls
@@ -750,6 +808,112 @@ function zeichne() {
     + " anders als der Standard. ";
   for (const w of ab) $("#k-" + w.id).classList.add("abweichend");
   fuss();
+  zeichneKurve();
+}
+
+function wertJetzt(id) {
+  // Wert aus dem Eingabefeld (auch ungespeichert), sonst Stand der Datei
+  const w = WERTE.find(x => x.id === id), z = zustand[id];
+  if (!w || !z) return null;
+  const v = leseEingabe(w);
+  return v !== null && !pruefe(w, v) ? v : z.datei;
+}
+
+function zeichneKurve() {
+  const box = $("#kurvenbild");
+  if (!box || !zustand.kurve_220) return;
+  const k1 = wertJetzt("kurve_220"), k2 = wertJetzt("kurve_260");
+  const f = kurve(k1, k2);
+  const mats = Object.keys(MATERIAL_TEMP).map(m => {
+    const w = WERTE.find(x => x.id === "material_" + m);
+    const z = wertJetzt("material_" + m) || 0, t = MATERIAL_TEMP[m];
+    return {m, name: w.titel.replace("Korrektur für ", ""), t, z,
+            grund: f(t), ges: summe(f(t), z)};
+  });
+  const mit = mats.filter(x => Math.abs(x.z) > 1e-9);
+  // Achsen
+  const W = 640, H = 284, L = 54, R = 18, T = 30, B = 36;
+  const t0 = 140, t1 = 300;
+  let y0 = Math.min(0, ...mit.map(x => x.ges)), y1 = Math.max(0.12, f(t1),
+    ...mit.map(x => x.ges));
+  y0 = Math.floor(y0 / 0.05 + 1e-9) * 0.05; y1 = Math.ceil(y1 / 0.05 - 1e-9) * 0.05;
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const Y = v => T + (y1 - v) / (y1 - y0) * (H - T - B);
+  const mm = v => v.toFixed(3).replace(".", ",").replace("-", "−");
+  let g = "";
+  for (let v = y0; v <= y1 + 1e-9; v += 0.05) {
+    g += `<line class="${Math.abs(v) < 1e-9 ? "achse" : "gitter"}" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/>`
+      + `<text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${v.toFixed(2).replace(".", ",").replace("-", "−")}</text>`;
+  }
+  for (let t = t0; t <= t1; t += 20) {
+    g += `<line class="gitter" x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}"/>`
+      + `<text x="${X(t)}" y="${H - B + 16}" text-anchor="middle">${t}</text>`;
+  }
+  g += `<text x="${(L + W - R) / 2}" y="${H - 4}" text-anchor="middle">Düsentemperatur in °C</text>`
+    + `<text x="${L - 8}" y="${T - 14}" text-anchor="end">mm</text>`;
+  // Linie Grundwert: bis zur Antast-Temperatur 0, darüber die Kurve
+  let d = `M${X(t0)},${Y(0)}`;
+  for (let t = t0 + 0.5; t <= t1 + 1e-9; t += 2) d += ` L${X(t).toFixed(1)},${Y(f(t)).toFixed(1)}`;
+  g += `<path class="linie" d="${d}"/>`;
+  // Stützwerte (das, was man einstellt) mit Wert
+  for (const [t, v] of [[KURVE_T1, f(KURVE_T1)], [KURVE_T2, f(KURVE_T2)]]) {
+    g += `<circle class="punkt1" cx="${X(t)}" cy="${Y(v)}" r="5"/>`
+      + `<text class="wert" x="${X(t) - 8}" y="${Y(v) - 9}" text-anchor="end">${mm(v)}</text>`;
+  }
+  // Materialien mit Korrektur: Punkt beim Gesamtwert, Steg zur Kurve
+  for (const x of mit) {
+    const ob = x.ges >= x.grund;
+    g += `<line class="steg" x1="${X(x.t)}" x2="${X(x.t)}" y1="${Y(x.grund)}" y2="${Y(x.ges)}"/>`
+      + `<circle class="punkt2" cx="${X(x.t)}" cy="${Y(x.ges)}" r="5"/>`
+      + `<text class="wert" x="${X(x.t) + 9}" y="${Y(x.ges) + (ob ? -6 : 16)}">${x.name.split(" ")[0]} ${mm(x.ges)}</text>`;
+  }
+  g += `<line class="lot" id="kb-lot" y1="${T}" y2="${H - B}"/>`
+    + `<rect id="kb-flaeche" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>`;
+  let zeilen = "";
+  for (let t = 200; t <= 280; t += 10) {
+    const hier = mats.filter(x => x.t === t).map(x => x.name.split(" ")[0]
+      + (Math.abs(x.z) > 1e-9 ? " " + mm(x.ges) : "")).join(", ");
+    zeilen += `<tr><td>${t} °C</td><td>${mm(f(t))} mm</td><td style="text-align:left">${hier}</td></tr>`;
+  }
+  box.innerHTML = `
+    <h3>Die Kurve: Zugabe über die Düsentemperatur</h3>
+    <p>So viel höher fährt die Düse in der ersten Schicht, je nachdem wie
+    heiß gedruckt wird. Die beiden blauen Punkte sind die Werte von oben
+    (220 °C und 260 °C); ändere sie, und die Linie bewegt sich sofort mit.
+    Der feste „Düsenabstand zum Bett“ ganz oben kommt noch dazu.</p>
+    <div class="legende">
+      <span><i class="l1"></i>Grundwert für alle Materialien</span>
+      <span><i class="l2"></i>mit Korrektur je Material${mit.length ? "" : " (noch keine eingetragen)"}</span>
+    </div>
+    <div class="rahmen">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Zugabe in Millimetern über der Düsentemperatur">${g}</svg>
+      <div class="tipp" id="kb-tipp"></div>
+    </div>
+    <details><summary>Als Tabelle</summary>
+      <table><tr><th>Düse</th><th>Grundwert</th><th style="text-align:left">Material (üblich bei dieser Temperatur)</th></tr>${zeilen}</table>
+      <p style="margin:6px 0 0">Die Materialpunkte stehen bei der üblichen
+      Drucktemperatur. Gedruckt wird mit der Temperatur aus der Druckdatei;
+      der Drucker rechnet den Grundwert dann für genau diese Temperatur.</p>
+    </details>`;
+  // Fadenkreuz + Wert unter dem Zeiger
+  const fl = $("#kb-flaeche", box), lot = $("#kb-lot", box), tipp = $("#kb-tipp", box);
+  const svg = $("svg", box);
+  fl.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) / r.width * W;
+    const t = Math.round(Math.max(t0, Math.min(t1, t0 + (px - L) / (W - L - R) * (t1 - t0))));
+    lot.setAttribute("x1", X(t)); lot.setAttribute("x2", X(t));
+    lot.style.display = "block";
+    const nah = mit.filter(x => x.t === t).map(x => "<br>" + x.name.split(" ")[0]
+      + " zusammen " + mm(x.ges) + " mm").join("");
+    tipp.innerHTML = "<b>" + t + " °C</b><br>Grundwert " + mm(f(t)) + " mm" + nah;
+    tipp.style.display = "block";
+    const links = X(t) / W * r.width;
+    tipp.style.left = Math.min(links + 12, r.width - 170) + "px";
+    tipp.style.top = "8px";
+  });
+  fl.addEventListener("mouseleave", () => { lot.style.display = "none";
+                                            tipp.style.display = "none"; });
 }
 
 async function laden() {

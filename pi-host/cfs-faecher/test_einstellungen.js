@@ -9,7 +9,7 @@ const a = html.indexOf("// --- LOGIK BEGIN"), b = html.indexOf("// --- LOGIK END
 if (a < 0 || b < 0) { console.log("ERGEBNIS: FEHLER (Marken fehlen)"); process.exit(1); }
 const L = new Function(html.slice(a, b) + "\nreturn {DATEIEN, WERTE, zeilenTeile, "
   + "findeOption, setzeOption, alsText, alsWert, pruefe, gleich, zeige, "
-  + "aendereDateien, stempel};")();
+  + "aendereDateien, stempel, kurve, summe, MATERIAL_TEMP};")();
 const dir = process.argv[2] || path.join(__dirname, "..", "config-pi");
 const dateien = {};
 for (const n of L.DATEIEN) dateien[n] = fs.readFileSync(path.join(dir, n), "utf8");
@@ -139,6 +139,18 @@ for (const w of L.WERTE) {
     && L.alsText(W.kurve_260, 0.09076) === L.alsText(W.kurve_260, W.kurve_260.standard), [W.kurve_220.standard, W.kurve_260.standard]);
   check("braucht: nur mit neuem Modul", W.kurve_220.braucht({k2_nozzle_tempcomp: {enabled: true}}) === false && W.kurve_220.braucht({k2_nozzle_tempcomp: {materials: {}}}) === true && W.material_asa.braucht({}) === false);
   check("aktiv: Kurve und Material aus dem Modulstatus", W.kurve_220.aktiv({k2_nozzle_tempcomp: {kurve_220: 0.04996}}) === 0.04996 && W.material_pla.aktiv({k2_nozzle_tempcomp: {materials: {pla: -0.02}}}) === -0.02 && W.material_asa.aktiv({k2_nozzle_tempcomp: {materials: {}}}) === 0);
+}
+// 10) Kurvenbild: dieselbe Rechnung wie im Modul k2_nozzle_tempcomp
+{
+  const nah = (a, b, tol) => Math.abs(a - b) < (tol || 1e-9);
+  const f = L.kurve(0.04996, 0.09076);          // Stock: a 5,1e-06, c 0,017316
+  check("Kurve trifft die Stützwerte", nah(f(220), 0.04996) && nah(f(260), 0.09076));
+  check("Kurve = Stock-Formel bei 240 °C und knapp über 140 °C", nah(f(240), 5.1e-06 * 100 * 100 + 0.017316, 2e-5) && nah(f(141), 5.1e-06 + 0.017316, 2e-5), [f(240), f(141)]);
+  check("bis zur Antast-Temperatur 0", f(140) === 0 && f(100) === 0);
+  check("Obergrenze 0,181 wie Stock", nah(f(300), 0.147876, 2e-5) && nah(L.kurve(0.05, 0.18)(300), 0.181) && nah(L.kurve(0.1, 0.2)(300), 0.2));
+  check("nie negativ", L.kurve(0.0, 0.05)(150) === 0 && L.kurve(0.09, 0.02)(290) >= 0);
+  check("Summe begrenzt −0,10 … +0,20", nah(L.summe(0.05, -0.02), 0.03) && L.summe(0.19, 0.1) === 0.2 && L.summe(0, -0.3) === -0.1);
+  check("Materialpunkte: jede Korrektur der Liste hat eine Temperatur", L.WERTE.filter(w => w.id.startsWith("material_")).every(w => L.MATERIAL_TEMP[w.id.slice(9)] >= 200), Object.keys(L.MATERIAL_TEMP));
 }
 check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
 
