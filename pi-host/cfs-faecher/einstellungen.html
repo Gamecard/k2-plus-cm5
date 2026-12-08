@@ -102,6 +102,21 @@
                        font-weight: 400; }
   .bild th { color: var(--muted); }
   .bild td { color: var(--text); }
+  /* Assistent „Wert messen“ */
+  .card.assi { display: block; border-color: var(--accent); }
+  .assi ol { margin: 6px 0 10px; padding-left: 22px; color: #c8c8c8; }
+  .assi li { margin-bottom: 4px; }
+  .assi .felder { display: grid; gap: 10px; margin: 8px 0 12px;
+                  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+  .assi .felder label { font-size: 12px; color: var(--muted); display: block;
+                        margin-bottom: 4px; }
+  .assi .wahl { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+  .assi .wahl button { flex: 1 1 110px; background: var(--card2);
+        color: var(--text); border: 1px solid var(--line); border-radius: 4px;
+        padding: 10px 6px; font: inherit; cursor: pointer; }
+  .assi .wahl button:hover:not(:disabled) { border-color: var(--accent); }
+  .assi .wahl button small { display: block; color: var(--muted); }
+  .assi .hinweis { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
   @media (max-width: 700px) { .card { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -621,6 +636,112 @@ function summe(grund, zusatz) {
   return Math.max(-0.10, Math.min(0.20, grund + zusatz));
 }
 
+// Erste-Schicht-Test (wie pi-host/kalibrierung/erste_schicht.py, Zeile für
+// Zeile gleich – test_einstellungen.js vergleicht beide): fünf Felder
+// nebeneinander, jedes mit anderer Z-Zugabe, sonst wie die erste Schicht
+// aus dem Slicer (0,2 mm, Bahnbreite 0,5, Füllung 105 mm/s, Fluss 0,95).
+const TEST_ZUGABEN = [-0.06, -0.03, 0, 0.03, 0.06];
+// Vorgaben je Material: Düse, Bett, Kammer (0 = nicht vorheizen), Beschleunigung
+const TEST_MATERIAL = {
+  pla: [220, 50, 0, 500], petg: [240, 70, 0, 500], abs: [250, 100, 50, 2000],
+  asa: [260, 100, 55, 2000], tpu: [230, 45, 0, 500], pc: [270, 110, 60, 2000],
+  pa: [270, 90, 50, 2000]};
+
+function testGcode(o) {
+  const SCHICHT = 0.2, BREITE = 0.5, FLUSS = 0.95;
+  const V_RAND = 60, V_FUELL = 105, V_FAHRT = 200;
+  const FELD_B = 55, FELD_T = 80, LUECKE = 10, MITTE_X = 175, MITTE_Y = 180;
+  const FIL = Math.PI * Math.pow(1.75 / 2, 2);
+  const QUER = (BREITE - SCHICHT) * SCHICHT + Math.PI * Math.pow(SCHICHT / 2, 2);
+  const ABSTAND = BREITE - SCHICHT * (1 - Math.PI / 4);
+  const zug = o.zugaben || TEST_ZUGABEN;
+  const L = [], a = x => L.push(x);
+  const vz = v => (v < 0 ? "-" : "+") + Math.abs(v).toFixed(2);
+  const e = l => l * QUER * FLUSS / FIL;
+  const fahrt = (x, y, z) => {
+    a("G1 Z" + (z + 1.0).toFixed(3) + " F600");
+    a("G1 X" + x.toFixed(3) + " Y" + y.toFixed(3) + " F" + (V_FAHRT * 60));
+    a("G1 Z" + z.toFixed(3) + " F600"); };
+  const linie = (x, y, qx, qy, v) => a("G1 X" + qx.toFixed(3) + " Y"
+    + qy.toFixed(3) + " E" + e(Math.hypot(qx - x, qy - y)).toFixed(5)
+    + " F" + (v * 60));
+  const n = zug.length, gesamt = n * FELD_B + (n - 1) * LUECKE;
+  const links = MITTE_X - gesamt / 2;
+  const y0 = MITTE_Y - FELD_T / 2, y1 = MITTE_Y + FELD_T / 2;
+  const felder = zug.map((_, i) => [links + i * (FELD_B + LUECKE),
+                                    links + i * (FELD_B + LUECKE) + FELD_B]);
+  a("; Erste-Schicht-Test K2 Plus: Z-Zugabe je Feld (links -> rechts): "
+    + zug.map(vz).join(", ") + " mm");
+  a("; printer_model = Creality K2 Plus");
+  a("; nozzle_diameter = 0.4");
+  a("; layer_height = " + SCHICHT);
+  a("; filament_type = " + o.material);
+  a("; MINX = " + (felder[0][0] - 2).toFixed(1)); a("; MINY = " + (y0 - 12).toFixed(1));
+  a("; MAXX = " + (felder[n - 1][1] + 2).toFixed(1)); a("; MAXY = " + (y1 + 2).toFixed(1));
+  felder.forEach(([xa, xb], i) => a("EXCLUDE_OBJECT_DEFINE NAME=feld_" + (i + 1)
+    + " CENTER=" + (xa + xb) / 2 + "," + MITTE_Y + " POLYGON=[[" + xa + ","
+    + (y0 - 10) + "],[" + xb + "," + (y0 - 10) + "],[" + xb + "," + y1 + "],["
+    + xa + "," + y1 + "]]"));
+  if (o.kammer) { a("M106 P2 S255"); a("M191 S" + o.kammer); a("M106 P2 S0"); }
+  a("M140 S0"); a("M104 S0");
+  a("START_PRINT EXTRUDER_TEMP=" + o.duese + " BED_TEMP=" + o.bett);
+  a("T" + o.werkzeug);
+  a("M109 S" + o.duese);
+  a("G90"); a("M83"); a("M106 S0");
+  if (o.pa) a("SET_PRESSURE_ADVANCE ADVANCE=" + o.pa);
+  a("G1 Z3 F600"); a("G1 Y150 F12000"); a("G1 X0 F12000"); a("G1 Z0.2 F600");
+  a("G1 X0 Y0 E15 F6000"); a("G1 X150 Y0 E15 F6000");
+  a("G1 Z1 F600");
+  a("SET_PRINT_STATS_INFO TOTAL_LAYER=1");
+  a(";LAYER_CHANGE"); a(";Z:" + SCHICHT); a("SET_PRINT_STATS_INFO CURRENT_LAYER=1");
+  a("SET_VELOCITY_LIMIT ACCEL=" + o.accel);
+  felder.forEach(([xa, xb], i) => {
+    const z = SCHICHT + zug[i];
+    a("EXCLUDE_OBJECT_START NAME=feld_" + (i + 1));
+    a("; Feld " + (i + 1) + ": Z-Zugabe " + vz(zug[i]) + " mm (Z " + z.toFixed(2) + ")");
+    for (let k = 0; k <= i; k++) {
+      const sx = xa + 6 + k * 6;
+      fahrt(sx, y0 - 10, z);
+      linie(sx, y0 - 10, sx, y0 - 3, V_RAND);
+    }
+    const h = BREITE / 2;
+    fahrt(xa + h, y0 + h, z);
+    const ecken = [[xa + h, y0 + h], [xb - h, y0 + h], [xb - h, y1 - h],
+                   [xa + h, y1 - h], [xa + h, y0 + h]];
+    for (let k = 0; k < 4; k++)
+      linie(ecken[k][0], ecken[k][1], ecken[k + 1][0], ecken[k + 1][1], V_RAND);
+    const ins = BREITE - 0.08;
+    const fx0 = xa + ins, fx1 = xb - ins, fy0 = y0 + ins, fy1 = y1 - ins;
+    const schritt = ABSTAND * Math.sqrt(2);
+    let c = (fx0 - fy1) + schritt / 2, pos = null, hin = true;
+    while (c < fx1 - fy0) {
+      const sxa = Math.max(fx0, fy0 + c), sxb = Math.min(fx1, fy1 + c);
+      if (sxb - sxa > 0.2) {
+        let p = [sxa, sxa - c], q = [sxb, sxb - c];
+        if (!hin) { const t = p; p = q; q = t; }
+        if (pos === null) fahrt(p[0], p[1], z);
+        else linie(pos[0], pos[1], p[0], p[1], V_FUELL);
+        linie(p[0], p[1], q[0], q[1], V_FUELL);
+        pos = q; hin = !hin;
+      }
+      c += schritt;
+    }
+    a("EXCLUDE_OBJECT_END NAME=feld_" + (i + 1));
+  });
+  a("G1 Z5 F600");
+  a("SET_VELOCITY_LIMIT ACCEL=30000");
+  if (o.pa) a("SET_PRESSURE_ADVANCE ADVANCE=0.038");
+  a("END_PRINT");
+  if (o.kammer) a("M141 S0");
+  return L.join("\n") + "\n";
+}
+
+function neueKorrektur(aktiv, zugabe) {
+  // Die Felder liegen um den Stand, der beim Testdruck galt -> addieren
+  const v = Math.round((Number(aktiv) + Number(zugabe)) * 100) / 100;
+  return Math.max(-0.10, Math.min(0.10, v));
+}
+
 function stempel(d) {
   const p = n => String(n).padStart(2, "0");
   return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-"
@@ -759,6 +880,11 @@ function zeichne() {
       gruppe = w.gruppe;
       const h = document.createElement("h2");
       h.className = "gruppe"; h.textContent = gruppe; liste.appendChild(h);
+      if (gruppe === "Düsenabstand je Material") {
+        const as = document.createElement("div");
+        as.className = "card assi"; as.id = "assistent";
+        liste.appendChild(as);
+      }
     }
     liste.appendChild(karte(w));
     if (w.id === "kurve_260") {
@@ -809,6 +935,7 @@ function zeichne() {
   for (const w of ab) $("#k-" + w.id).classList.add("abweichend");
   fuss();
   zeichneKurve();
+  zeichneAssistent();
 }
 
 function wertJetzt(id) {
@@ -916,6 +1043,153 @@ function zeichneKurve() {
                                             tipp.style.display = "none"; });
 }
 
+// --- Assistent: Wert mit dem Erste-Schicht-Test messen -----------------------
+const MERK = "k2-erste-schicht-test";
+
+function fachListe() {
+  const sm = (status.k2_box || {}).slot_material || {};
+  return ["A", "B", "C", "D"].map((f, i) => {
+    const x = sm[f] || {};
+    const was = x.material || x.type || "";
+    return {f, werkzeug: i, text: "Fach " + f + (was ? " – " + was : " – (nichts eingetragen)")};
+  });
+}
+
+function zeichneAssistent() {
+  const box = $("#assistent");
+  if (!box) return;
+  const mats = WERTE.filter(w => w.id.startsWith("material_"));
+  const gesperrt = mats.some(w => zustand[w.id] && zustand[w.id].gesperrt);
+  const opt = mats.map(w => `<option value="${w.id.slice(9)}">${w.titel.replace("Korrektur für ", "")}</option>`).join("");
+  const faecher = fachListe().map(x => `<option value="${x.werkzeug}">${x.text}</option>`).join("");
+  const vz = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2).replace(".", ",");
+  box.innerHTML = `
+    <h3>Wert messen: Erste-Schicht-Test</h3>
+    <p>Du musst die Zahl nicht kennen. Der Drucker druckt fünf Felder mit
+    leicht unterschiedlichem Düsenabstand, du suchst das schönste aus und
+    die Seite trägt den Wert für dich ein.</p>
+    <ol>
+      <li>Material und das Fach wählen, in dem es steckt. Temperaturen
+          stehen schon passend da und lassen sich ändern.</li>
+      <li>Druckplatte leer machen, dann <b>Testdruck starten</b>
+          (rund 10 Minuten plus Aufheizen).</li>
+      <li>Felder ansehen: Feld 1 ist links, vor jedem Feld stehen so viele
+          Striche wie seine Nummer. Dann unten das beste Feld anklicken.</li>
+      <li><b>Änderungen speichern</b> und <b>Klipper neu starten</b>.</li>
+    </ol>
+    <div class="felder">
+      <div><label>Material</label><select id="as-mat">${opt}</select></div>
+      <div><label>Fach</label><select id="as-fach">${faecher}</select></div>
+      <div><label>Düse °C</label><input type="number" id="as-duese" min="180" max="300" step="5"></div>
+      <div><label>Bett °C</label><input type="number" id="as-bett" min="0" max="110" step="5"></div>
+      <div><label>Kammer °C (0 = aus)</label><input type="number" id="as-kammer" min="0" max="60" step="5"></div>
+    </div>
+    <button class="b save" id="as-start">Testdruck starten</button>
+    <p style="margin:16px 0 0"><b>Nach dem Druck: Welches Feld ist am schönsten?</b></p>
+    <div class="wahl" id="as-wahl">${TEST_ZUGABEN.map((z, i) =>
+      `<button data-i="${i}">Feld ${i + 1}<small>${vz(z)} mm</small></button>`).join("")}</div>
+    <p class="hinweis">Am schönsten = glatte, geschlossene Fläche. <b>Wellen
+    oder raue Streifen</b>: Düse zu tief, das bessere Feld liegt weiter
+    rechts. <b>Einzelne Bahnen mit Lücken dazwischen</b> oder die Fläche
+    löst sich: Düse zu hoch, das bessere Feld liegt weiter links. Sind zwei
+    Felder gleich gut, nimm das mit der kleineren Nummer (haftet besser).
+    Ist Feld 1 oder Feld 5 das beste, danach den Test noch einmal fahren.</p>
+    <p class="hinweis" id="as-info"></p>`;
+  const setze = () => {
+    const v = TEST_MATERIAL[$("#as-mat").value];
+    $("#as-duese").value = v[0]; $("#as-bett").value = v[1]; $("#as-kammer").value = v[2];
+    zeigeInfo();
+  };
+  const zeigeInfo = () => {
+    const m = $("#as-mat").value, w = WERTE.find(x => x.id === "material_" + m);
+    const z = zustand[w.id] || {};
+    let t = "Für " + w.titel.replace("Korrektur für ", "") + " gilt gerade eine Korrektur von "
+      + zeige(w, z.aktiv === undefined ? 0 : z.aktiv) + ".";
+    let merk = null;
+    try { merk = JSON.parse(localStorage.getItem(MERK) || "null"); } catch (e) { merk = null; }
+    if (merk && merk.mat === m) t += " Letzter Testdruck von dieser Seite: "
+      + new Date(merk.zeit).toLocaleString("de-DE") + ".";
+    if (gesperrt) t = "Das Modul auf dem Drucker kennt die Korrektur je Material noch nicht.";
+    $("#as-info").textContent = t;
+  };
+  $("#as-mat").addEventListener("change", setze);
+  $("#as-start").addEventListener("click", testStarten);
+  for (const b of box.querySelectorAll("#as-wahl button"))
+    b.addEventListener("click", () => feldGewaehlt(Number(b.dataset.i)));
+  let merk = null;
+  try { merk = JSON.parse(localStorage.getItem(MERK) || "null"); } catch (e) { merk = null; }
+  if (merk && TEST_MATERIAL[merk.mat]) {
+    $("#as-mat").value = merk.mat; $("#as-fach").value = String(merk.werkzeug);
+  }
+  setze();
+  if (merk && merk.mat === $("#as-mat").value && merk.temp) {
+    $("#as-duese").value = merk.temp[0]; $("#as-bett").value = merk.temp[1]; $("#as-kammer").value = merk.temp[2];
+  }
+  $("#as-start").disabled = gesperrt || druckLaeuft();
+  for (const b of box.querySelectorAll("#as-wahl button")) b.disabled = gesperrt;
+}
+
+async function testStarten() {
+  const m = $("#as-mat").value, w = WERTE.find(x => x.id === "material_" + m);
+  const name = w.titel.replace("Korrektur für ", "").split(" ")[0];
+  const duese = Number($("#as-duese").value), bett = Number($("#as-bett").value),
+        kammer = Number($("#as-kammer").value), werkzeug = Number($("#as-fach").value);
+  if (!(duese >= 180 && duese <= 300) || !(bett >= 0 && bett <= 110)
+      || !(kammer >= 0 && kammer <= 60)) {
+    toast("Temperaturen prüfen: Düse 180–300, Bett 0–110, Kammer 0–60 °C.", "err"); return; }
+  try {
+    status = await holeStatus();
+    if (druckLaeuft()) { toast("Es läuft schon ein Druck.", "err"); return; }
+    const offen = WERTE.filter(x => x.sektion === "k2_nozzle_tempcomp" && zustand[x.id]
+      && (zustand[x.id].dirty || !gleich(x, zustand[x.id].datei, zustand[x.id].aktiv)));
+    if (offen.length && !confirm("Achtung: Es gibt geänderte Werte zum Düsenabstand, "
+        + "die noch nicht gelten (erst speichern und Klipper neu starten). "
+        + "Der Test würde mit den alten Werten drucken. Trotzdem starten?")) return;
+    const fach = "ABCD"[werkzeug];
+    if (!confirm("Ist die Druckplatte LEER und sauber?\n\nDer Drucker heizt auf Düse "
+        + duese + " °C / Bett " + bett + " °C" + (kammer ? " / Kammer " + kammer + " °C" : "")
+        + ", lädt " + name + " aus Fach " + fach + " und druckt fünf Felder.")) return;
+    $("#as-start").disabled = true;
+    const text = testGcode({werkzeug, duese, bett, kammer, pa: 0, material: name,
+                            accel: TEST_MATERIAL[m][3]});
+    const datei = "Erste-Schicht-Test_" + name + ".gcode";
+    const fd = new FormData();
+    fd.append("root", "gcodes");
+    fd.append("file", new Blob([text], {type: "text/plain"}), datei);
+    let r = await fetch("/server/files/upload", {method: "POST", body: fd});
+    if (!r.ok) throw new Error("Hochladen HTTP " + r.status);
+    r = await fetch("/printer/print/start?filename=" + encodeURIComponent(datei),
+                    {method: "POST"});
+    if (!r.ok) { const j = await r.json().catch(() => ({}));
+      throw new Error((j.error && j.error.message) || ("Start HTTP " + r.status)); }
+    localStorage.setItem(MERK, JSON.stringify({mat: m, werkzeug, zeit: Date.now(),
+      basis: zustand[w.id].aktiv || 0, temp: [duese, bett, kammer]}));
+    toast("Testdruck läuft (" + datei + "). Wenn er fertig ist: bestes Feld hier anklicken.", "ok");
+    status = await holeStatus();
+    $("#status").textContent = "Drucker: " + ((status.print_stats || {}).state || "?");
+    fuss(); zeichneAssistent();
+  } catch (e) {
+    toast("Testdruck nicht gestartet: " + e.message, "err");
+    $("#as-start").disabled = druckLaeuft();
+  }
+}
+
+function feldGewaehlt(i) {
+  const m = $("#as-mat").value, w = WERTE.find(x => x.id === "material_" + m);
+  const z = zustand[w.id];
+  // Basis = Korrektur, die beim Testdruck galt (gemerkt), sonst die geltende
+  let basis = z.aktiv || 0, merk = null;
+  try { merk = JSON.parse(localStorage.getItem(MERK) || "null"); } catch (e) { merk = null; }
+  if (merk && merk.mat === m && typeof merk.basis === "number") basis = merk.basis;
+  const neu = neueKorrektur(basis, TEST_ZUGABEN[i]);
+  setzeEingabe(w, neu); geaendert(w);
+  $("#k-" + w.id).scrollIntoView({block: "center", behavior: "smooth"});
+  toast(w.titel + ": " + zeige(w, neu) + " eingetragen (vorher " + zeige(w, basis)
+        + "). Jetzt „Änderungen speichern“ und „Klipper neu starten“."
+        + (i === 0 || i === TEST_ZUGABEN.length - 1
+           ? " Das beste Feld lag am Rand – danach den Test noch einmal fahren." : ""), "ok");
+}
+
 async function laden() {
   status = await holeStatus();
   for (const n of DATEIEN) dateien[n] = await holeDatei(n);
@@ -993,7 +1267,9 @@ if (typeof document !== "undefined") {
     if (alt !== (s.print_stats || {}).state) {
       $("#status").textContent = "Drucker: " + ((s.print_stats || {}).state
                                                 || "?");
-      fuss(); }
+      fuss();
+      const sb = $("#as-start");
+      if (sb) sb.disabled = druckLaeuft(); }
   }).catch(() => {}), 5000);
 }
 </script>

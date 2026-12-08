@@ -9,7 +9,7 @@ const a = html.indexOf("// --- LOGIK BEGIN"), b = html.indexOf("// --- LOGIK END
 if (a < 0 || b < 0) { console.log("ERGEBNIS: FEHLER (Marken fehlen)"); process.exit(1); }
 const L = new Function(html.slice(a, b) + "\nreturn {DATEIEN, WERTE, zeilenTeile, "
   + "findeOption, setzeOption, alsText, alsWert, pruefe, gleich, zeige, "
-  + "aendereDateien, stempel, kurve, summe, MATERIAL_TEMP};")();
+  + "aendereDateien, stempel, kurve, summe, MATERIAL_TEMP, testGcode, neueKorrektur, TEST_ZUGABEN, TEST_MATERIAL};")();
 const dir = process.argv[2] || path.join(__dirname, "..", "config-pi");
 const dateien = {};
 for (const n of L.DATEIEN) dateien[n] = fs.readFileSync(path.join(dir, n), "utf8");
@@ -151,6 +151,44 @@ for (const w of L.WERTE) {
   check("nie negativ", L.kurve(0.0, 0.05)(150) === 0 && L.kurve(0.09, 0.02)(290) >= 0);
   check("Summe begrenzt −0,10 … +0,20", nah(L.summe(0.05, -0.02), 0.03) && L.summe(0.19, 0.1) === 0.2 && L.summe(0, -0.3) === -0.1);
   check("Materialpunkte: jede Korrektur der Liste hat eine Temperatur", L.WERTE.filter(w => w.id.startsWith("material_")).every(w => L.MATERIAL_TEMP[w.id.slice(9)] >= 200), Object.keys(L.MATERIAL_TEMP));
+}
+// 11) Erste-Schicht-Test aus der Seite = Ausgabe von kalibrierung/erste_schicht.py
+{
+  const cp = require("child_process"), os = require("os");
+  const gen = path.join(__dirname, "..", "kalibrierung", "erste_schicht.py");
+  const zug = L.TEST_ZUGABEN.join(",");
+  const faelle = [
+    {name: "PLA Fach C", o: {werkzeug: 2, duese: 220, bett: 50, kammer: 0, accel: 500, pa: 0, material: "PLA"}, arg: ["2", "220", "50", "0", "500", "0", "PLA", zug]},
+    {name: "ASA Fach A mit Kammer", o: {werkzeug: 0, duese: 260, bett: 100, kammer: 55, accel: 2000, pa: 0.037, material: "ASA"}, arg: ["0", "260", "100", "55", "2000", "0.037", "ASA", zug]},
+    {name: "PETG Fach D", o: {werkzeug: 3, duese: 240, bett: 70, kammer: 0, accel: 500, pa: 0, material: "PETG"}, arg: ["3", "240", "70", "0", "500", "0", "PETG", zug]}];
+  let py = true;
+  try { cp.execFileSync("python3", ["--version"], {stdio: "ignore"}); } catch (e) { py = false; }
+  if (!py || !fs.existsSync(gen)) console.log("SKIP Vergleich mit erste_schicht.py (python3 bzw. Generator fehlt)");
+  else for (const f of faelle) {
+    const aus = path.join(os.tmpdir(), "k2-es-" + process.pid + ".gcode");
+    cp.execFileSync("python3", ["-B", gen, aus].concat(f.arg), {stdio: "ignore"});
+    const soll = fs.readFileSync(aus, "utf8"); fs.unlinkSync(aus);
+    const ist = L.testGcode(f.o);
+    let erste = -1;
+    if (ist !== soll) { const p = soll.split("\n"), q = ist.split("\n"); erste = p.findIndex((z, i) => z !== q[i]); }
+    check("Testdatei " + f.name + " = Generator (" + soll.split("\n").length + " Zeilen)", ist === soll,
+      erste < 0 ? null : {zeile: erste + 1, soll: soll.split("\n")[erste], ist: ist.split("\n")[erste]});
+  }
+  const g = L.testGcode({werkzeug: 2, duese: 220, bett: 50, kammer: 0, accel: 500, pa: 0, material: "PLA"});
+  const zeilen = g.split("\n");
+  check("Testdatei: 5 Felder mit Z 0,14 … 0,26, Feld 3 unverändert", ["(Z 0.14)", "(Z 0.17)", "(Z 0.20)", "(Z 0.23)", "(Z 0.26)"].every(t => g.includes(t)) && g.includes("; Feld 3: Z-Zugabe +0.00 mm"));
+  let xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9, zmin = 1e9, zmax = -1e9, esum = 0;
+  for (const z of zeilen) { if (!z.startsWith("G1")) continue;
+    for (const t of z.split(" ").slice(1)) { const v = Number(t.slice(1));
+      if (t[0] === "X") { xmin = Math.min(xmin, v); xmax = Math.max(xmax, v); }
+      if (t[0] === "Y") { ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); }
+      if (t[0] === "Z") { zmin = Math.min(zmin, v); zmax = Math.max(zmax, v); }
+      if (t[0] === "E") esum += v; } }
+  check("Testdatei bleibt im Bett (X 0..345, Y 0..345) und Z 0,14..5", xmin >= 0 && xmax <= 345 && ymin >= 0 && ymax <= 345 && zmin >= 0.139 && zmax <= 5.001, [xmin, xmax, ymin, ymax, zmin, zmax]);
+  check("Testdatei: Filament 1,5 bis 2,1 m", esum > 1500 && esum < 2100, esum);
+  check("Testdatei: Start/Ende/Werkzeug/Material", zeilen.includes("START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50") && zeilen.includes("T2") && zeilen.includes("END_PRINT") && zeilen.includes("; filament_type = PLA") && !g.includes("M191"));
+  check("Vorgaben je Material vollständig und plausibel", L.WERTE.filter(w => w.id.startsWith("material_")).every(w => { const v = L.TEST_MATERIAL[w.id.slice(9)]; return v && v[0] >= 200 && v[0] <= 300 && v[1] >= 40 && v[1] <= 110 && v[2] >= 0 && v[2] <= 60; }));
+  check("Feld -> neue Korrektur (addiert auf den geltenden Wert, ±0,10)", L.neueKorrektur(0, 0.03) === 0.03 && L.neueKorrektur(0.03, -0.06) === -0.03 && L.neueKorrektur(-0.02, 0) === -0.02 && L.neueKorrektur(0.09, 0.06) === 0.1 && L.neueKorrektur(-0.08, -0.06) === -0.1);
 }
 check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
 
