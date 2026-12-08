@@ -129,8 +129,9 @@ for i, ((xa, xb), zug) in enumerate(zip(felder, ZUGABEN)):
     a("EXCLUDE_OBJECT_START NAME=feld_%d" % (i + 1))
     a("; Feld %d: Z-Zugabe %+.2f mm (Z %.2f)" % (i + 1, zug, z))
     # Kennung: i+1 kurze Striche vor dem Feld
+    # (Abstand höchstens 6 mm, bei vielen schmalen Feldern enger)
     for k in range(i + 1):
-        sx = xa + 6 + k * 6
+        sx = xa + 6 + k * min(6.0, (FELD_B - 12) / max(1, n - 1))
         fahrt(sx, y0 - 10, z)
         linie(sx, y0 - 10, sx, y0 - 3, V_RAND)
     # Rand (eine Bahn)

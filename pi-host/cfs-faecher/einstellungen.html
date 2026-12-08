@@ -641,8 +641,20 @@ function summe(grund, zusatz) {
 // nebeneinander, jedes mit anderer Z-Zugabe, sonst wie die erste Schicht
 // aus dem Slicer (0,2 mm, Bahnbreite 0,5, Füllung 105 mm/s, Fluss 0,95).
 const TEST_ZUGABEN = [-0.06, -0.03, 0, 0.03, 0.06];
-// Feldgrößen (Breite x Tiefe in mm): groß zeigt Wellen am sichersten
-const TEST_GROESSEN = {gross: [55, 80], mittel: [45, 60], klein: [35, 45]};
+// Testarten: Feldgröße (Breite x Tiefe in mm) und Z-Zugabe je Feld. Große
+// Felder zeigen Wellen am sichersten; mehr kleine Felder = feinere Stufen.
+// Reihenfolge = Reihenfolge in der Auswahl, die erste ist die Vorgabe
+// (Schlüssel nie rein numerisch: die sortiert JavaScript nach vorn).
+const TEST_ARTEN = {
+  "5gross": {text: "5 Felder groß 55 × 80 mm, Stufe 0,03 mm (ca. 10 min)",
+             feld: [55, 80], zug: [-0.06, -0.03, 0, 0.03, 0.06]},
+  "5mittel": {text: "5 Felder mittel 45 × 60 mm, Stufe 0,03 mm (ca. 6 min)",
+              feld: [45, 60], zug: [-0.06, -0.03, 0, 0.03, 0.06]},
+  "f7": {text: "7 Felder 38 × 55 mm, Stufe 0,02 mm (ca. 7 min)",
+        feld: [38, 55], zug: [-0.06, -0.04, -0.02, 0, 0.02, 0.04, 0.06]},
+  "f9": {text: "9 Felder 28 × 45 mm, Stufe 0,02 mm (ca. 6 min)",
+        feld: [28, 45],
+        zug: [-0.08, -0.06, -0.04, -0.02, 0, 0.02, 0.04, 0.06, 0.08]}};
 // Vorgaben je Material: Düse, Bett, Kammer (0 = nicht vorheizen), Beschleunigung
 const TEST_MATERIAL = {
   pla: [220, 50, 0, 500], petg: [240, 70, 0, 500], abs: [250, 100, 50, 2000],
@@ -724,7 +736,7 @@ function testGcode(o) {
     a("EXCLUDE_OBJECT_START NAME=feld_" + (i + 1));
     a("; Feld " + (i + 1) + ": Z-Zugabe " + vz(zug[i]) + " mm (Z " + z.toFixed(2) + ")");
     for (let k = 0; k <= i; k++) {
-      const sx = xa + 6 + k * 6;
+      const sx = xa + 6 + k * Math.min(6, (FELD_B - 12) / Math.max(1, n - 1));
       fahrt(sx, y0 - 10, z);
       linie(sx, y0 - 10, sx, y0 - 3, V_RAND);
     }
@@ -1090,7 +1102,7 @@ function zeichneAssistent() {
   const vz = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2).replace(".", ",");
   box.innerHTML = `
     <h3>Wert messen: Erste-Schicht-Test</h3>
-    <p>Du musst die Zahl nicht kennen. Der Drucker druckt fünf Felder mit
+    <p>Du musst die Zahl nicht kennen. Der Drucker druckt mehrere Felder mit
     leicht unterschiedlichem Düsenabstand, du suchst das schönste aus und
     die Seite trägt den Wert für dich ein.</p>
     <ol>
@@ -1109,15 +1121,15 @@ function zeichneAssistent() {
       <div><label>Düse °C</label><input type="number" id="as-duese" min="180" max="300" step="5"></div>
       <div><label>Bett °C</label><input type="number" id="as-bett" min="0" max="110" step="5"></div>
       <div><label>Kammer-Soll °C (0 = aus)</label><input type="number" id="as-kammer" min="0" max="60" step="5"></div>
-      <div><label>Feldgröße</label><select id="as-groesse">
-        <option value="gross">groß 55 × 80 mm (ca. 10 min)</option>
-        <option value="mittel">mittel 45 × 60 mm (ca. 6 min)</option>
-        <option value="klein">klein 35 × 45 mm (ca. 4 min)</option></select></div>
+      <div style="grid-column: span 2"><label>Felder</label><select id="as-art">${
+        Object.entries(TEST_ARTEN).map(([k, a]) => `<option value="${k}">${a.text}</option>`).join("")}</select></div>
     </div>
-    <p class="hinweis" style="margin:-4px 0 10px">Feldgröße: Wellen bauen
-    sich erst über eine gewisse Strecke auf, deshalb zeigt das große Feld
-    sie am sichersten. Kleinere Felder sparen Zeit und Filament; siehst du
-    darauf keinen Unterschied zwischen den Feldern, nimm die nächste Größe.</p>
+    <p class="hinweis" style="margin:-4px 0 10px">Felder: Wellen bauen sich
+    erst über eine gewisse Strecke auf, deshalb zeigen große Felder sie am
+    sichersten. Mehr und kleinere Felder haben feinere Stufen (0,02 statt
+    0,03 mm) und mit 9 Feldern eine größere Spanne. Das mittlere Feld ist
+    immer „so wie es gerade eingestellt ist“. Siehst du auf kleinen Feldern
+    keinen Unterschied, nimm die großen.</p>
     <p class="hinweis" style="margin:-4px 0 10px">Kammer-Soll ist die
     Temperatur, auf die die Kammerheizung heizt. Der Druck wartet nicht, bis
     sie erreicht ist: Er beginnt schon bei der Starttemperatur (ASA/ABS
@@ -1128,8 +1140,7 @@ function zeichneAssistent() {
     Abluftlüfter auf diese Temperatur.</p>
     <button class="b save" id="as-start">Testdruck starten</button>
     <p style="margin:16px 0 0"><b>Nach dem Druck: Welches Feld ist am schönsten?</b></p>
-    <div class="wahl" id="as-wahl">${TEST_ZUGABEN.map((z, i) =>
-      `<button data-i="${i}">Feld ${i + 1}<small>${vz(z)} mm</small></button>`).join("")}</div>
+    <div class="wahl" id="as-wahl"></div>
     <p class="hinweis">Am schönsten = glatt UND auch kalt noch eine
     geschlossene Fläche. <b>Heiß: Wellen oder raue Streifen</b> heißt Düse
     zu tief, das bessere Feld hat eine höhere Nummer. <b>Kalt: die Bahnen
@@ -1137,8 +1148,8 @@ function zeichneAssistent() {
     hoch, das bessere Feld hat eine kleinere Nummer. Dass sich so eine
     dünne Folie beim Abkühlen wölbt und von der Platte löst, ist normal und
     zählt nicht. Sind zwei Felder gleich gut, nimm das mit der kleineren
-    Nummer (haftet besser). Ist Feld 1 oder Feld 5 das beste, danach den
-    Test noch einmal fahren.</p>
+    Nummer (haftet besser). Ist das erste oder das letzte Feld das beste,
+    danach den Test noch einmal fahren.</p>
     <p class="hinweis" id="as-info"></p>`;
   const setze = () => {
     const v = TEST_MATERIAL[$("#as-mat").value];
@@ -1164,22 +1175,30 @@ function zeichneAssistent() {
     if (z && z.aktiv !== null && z.aktiv !== undefined)
       $(ziel).textContent = String(Math.round(z.aktiv));
   }
+  const knoepfe = () => {
+    const zug = TEST_ARTEN[$("#as-art").value].zug;
+    $("#as-wahl").innerHTML = zug.map((z, i) =>
+      `<button data-i="${i}">Feld ${i + 1}<small>${vz(z)} mm</small></button>`).join("");
+    for (const b of box.querySelectorAll("#as-wahl button")) {
+      b.disabled = gesperrt;
+      b.addEventListener("click", () => feldGewaehlt(Number(b.dataset.i)));
+    }
+  };
   $("#as-mat").addEventListener("change", setze);
+  $("#as-art").addEventListener("change", knoepfe);
   $("#as-start").addEventListener("click", testStarten);
-  for (const b of box.querySelectorAll("#as-wahl button"))
-    b.addEventListener("click", () => feldGewaehlt(Number(b.dataset.i)));
   let merk = null;
   try { merk = JSON.parse(localStorage.getItem(MERK) || "null"); } catch (e) { merk = null; }
   if (merk && TEST_MATERIAL[merk.mat]) {
     $("#as-mat").value = merk.mat; $("#as-fach").value = String(merk.werkzeug);
   }
   setze();
-  if (merk && TEST_GROESSEN[merk.groesse]) $("#as-groesse").value = merk.groesse;
+  if (merk && TEST_ARTEN[merk.art]) $("#as-art").value = merk.art;
+  knoepfe();
   if (merk && merk.mat === $("#as-mat").value && merk.temp) {
     $("#as-duese").value = merk.temp[0]; $("#as-bett").value = merk.temp[1]; $("#as-kammer").value = merk.temp[2];
   }
   $("#as-start").disabled = gesperrt || druckLaeuft();
-  for (const b of box.querySelectorAll("#as-wahl button")) b.disabled = gesperrt;
 }
 
 async function testStarten() {
@@ -1201,12 +1220,13 @@ async function testStarten() {
     const fach = "ABCD"[werkzeug];
     if (!confirm("Ist die Druckplatte LEER und sauber?\n\nDer Drucker heizt auf Düse "
         + duese + " °C / Bett " + bett + " °C" + (kammer ? " / Kammer " + kammer + " °C" : "")
-        + ", lädt " + name + " aus Fach " + fach + " und druckt fünf Felder.")) return;
+        + ", lädt " + name + " aus Fach " + fach + " und druckt "
+        + TEST_ARTEN[$("#as-art").value].zug.length + " Felder.")) return;
     $("#as-start").disabled = true;
-    const groesse = $("#as-groesse").value;
+    const art = $("#as-art").value, ta = TEST_ARTEN[art];
     const text = testGcode({werkzeug, duese, bett, kammer, pa: 0, material: name,
-                            accel: TEST_MATERIAL[m][3],
-                            feld: TEST_GROESSEN[groesse] || TEST_GROESSEN.gross});
+                            accel: TEST_MATERIAL[m][3], feld: ta.feld,
+                            zugaben: ta.zug});
     const datei = "Erste-Schicht-Test_" + name + ".gcode";
     const fd = new FormData();
     fd.append("root", "gcodes");
@@ -1218,7 +1238,7 @@ async function testStarten() {
     if (!r.ok) { const j = await r.json().catch(() => ({}));
       throw new Error((j.error && j.error.message) || ("Start HTTP " + r.status)); }
     localStorage.setItem(MERK, JSON.stringify({mat: m, werkzeug, zeit: Date.now(),
-      basis: zustand[w.id].aktiv || 0, temp: [duese, bett, kammer], groesse}));
+      basis: zustand[w.id].aktiv || 0, temp: [duese, bett, kammer], art}));
     toast("Testdruck läuft (" + datei + "). Wenn er fertig ist: bestes Feld hier anklicken.", "ok");
     status = await holeStatus();
     $("#status").textContent = "Drucker: " + ((status.print_stats || {}).state || "?");
@@ -1236,12 +1256,13 @@ function feldGewaehlt(i) {
   let basis = z.aktiv || 0, merk = null;
   try { merk = JSON.parse(localStorage.getItem(MERK) || "null"); } catch (e) { merk = null; }
   if (merk && merk.mat === m && typeof merk.basis === "number") basis = merk.basis;
-  const neu = neueKorrektur(basis, TEST_ZUGABEN[i]);
+  const zug = TEST_ARTEN[$("#as-art").value].zug;
+  const neu = neueKorrektur(basis, zug[i]);
   setzeEingabe(w, neu); geaendert(w);
   $("#k-" + w.id).scrollIntoView({block: "center", behavior: "smooth"});
   toast(w.titel + ": " + zeige(w, neu) + " eingetragen (vorher " + zeige(w, basis)
         + "). Jetzt „Änderungen speichern“ und „Klipper neu starten“."
-        + (i === 0 || i === TEST_ZUGABEN.length - 1
+        + (i === 0 || i === zug.length - 1
            ? " Das beste Feld lag am Rand – danach den Test noch einmal fahren." : ""), "ok");
 }
 
