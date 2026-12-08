@@ -5454,6 +5454,36 @@ def test_duesenmaterial_drucktemperatur():
             "Wert 220; Rückzug von Hand 260; TEMP= hat Vorrang")
 
 
+def test_auskunft_fuer_tempcomp():
+    """08.12.2026: [k2_nozzle_tempcomp] fragt das geladene Fach (Werkzeug-
+    Index der Druckdatei) und dessen Materialnamen ab."""
+    bus, printer, mod = build_hull(allow_write="True")
+    assert mod.active_tool() is None and mod.active_material_name() == ""
+    ctl = mod._ensure_controller()
+    for letter, idx in (("A", 0), ("B", 1), ("C", 2), ("D", 3)):
+        ctl.loaded_slot = letter
+        assert mod.active_tool() == idx, (letter, mod.active_tool())
+    # Name von der Seite „CFS-Fächer“ (Handwert), RFID-Nummer ohne DB = ''
+    ctl.loaded_slot = "C"
+    mod.slot_manual[mod._box_tnn("C")] = {"type": "PLA-HS", "color": "FF0000"}
+    assert mod.active_material_name() == "PLA-HS", mod.active_material_name()
+    assert mod._material_typname("190002") == "" \
+        and mod._material_typname("ASA") == "ASA" \
+        and mod._material_typname(None) == ""
+    # Quelle extern: kein Werkzeug, Name der externen Spule
+    mod.source = K.SOURCE_EXTERN
+    mod.extern_material = {"type": "PETG"}
+    assert mod.active_tool() is None and mod.active_material_name() == "PETG"
+    mod.extern_material = None
+    assert mod.active_material_name() == ""
+    # wirft nie
+    mod.source = K.SOURCE_CFS if hasattr(K, "SOURCE_CFS") else "cfs"
+    mod.controller = object()
+    assert mod.active_tool() is None and mod.active_material_name() == ""
+    return ("Werkzeug A-D = 0-3, Fachname von Hand, RFID-Nummer ohne DB leer, "
+            "extern, wirft nie")
+
+
 class _Heater:
     def __init__(self, min_t):
         self.min_extrude_temp = min_t
@@ -7738,6 +7768,8 @@ TESTS = [
      test_rueckzug_nachschnitt),
     ("Düsen-Material: Drucktemperatur merken, heißer spülen (07.12.2026)",
      test_duesenmaterial_drucktemperatur),
+    ("Auskunft für den Temperaturausgleich: Werkzeug + Materialname",
+     test_auskunft_fuer_tempcomp),
     ("Python-3.9-Syntax", test_python39),
 ]
 

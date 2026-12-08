@@ -392,11 +392,17 @@ class FakeConfig:
         return self.opts.get(name, default)
 
     def getfloat(self, name, default=None, minval=None, maxval=None, **kw):
-        v = float(self.opts.get(name, default))
+        v = self.opts.get(name, default)
+        if v is None:
+            return None
+        v = float(v)
         if (minval is not None and v < minval) or \
                 (maxval is not None and v > maxval):
             raise ValueError("%s außerhalb" % name)
         return v
+
+    def get_prefix_options(self, prefix):
+        return [k for k in self.opts if k.startswith(prefix)]
 
     def getboolean(self, name, default=None):
         v = self.opts.get(name, default)
@@ -459,9 +465,11 @@ class FakePrinter:
             fn(*args)
 
     def get_reactor(self):
+        pr = self
+
         class R:
             def monotonic(self):
-                return 0.0
+                return getattr(pr, "zeit", 0.0)
         return R()
 
     def config_error(self, msg):
@@ -735,8 +743,261 @@ def test_gcode():
     check("Config max_comp > 0,2 abgewiesen", ok)
     keys = {"enabled", "active", "reason", "comp", "applied", "target",
             "ref_temperature", "ref_source", "a", "b", "c", "max_comp",
-            "fade_with_mesh", "forced", "recalcs"}
-    check("Status-Schlüssel", set(tc.get_status()) == keys)
+            "fade_with_mesh", "forced", "recalcs",
+            # 08.12.2026: Kurve über Stützwerte + Korrektur je Material
+            "comp_curve", "material", "material_source", "material_extra",
+            "materials", "kurve_220", "kurve_260"}
+    check("Status-Schlüssel", set(tc.get_status()) == keys,
+          set(tc.get_status()) ^ keys)
+
+
+class FakeBox:
+    """[k2_box]-Ersatz: geladenes Fach als Werkzeug-Index + Fachname."""
+    def __init__(self, tool=None, name=""):
+        self.tool, self.name, self.calls = tool, name, 0
+
+    def active_tool(self):
+        self.calls += 1
+        return self.tool
+
+    def active_material_name(self):
+        return self.name
+
+
+class FakeVsd:
+    def __init__(self, path=None):
+        self.path = path
+
+    def file_path(self):
+        return self.path
+
+
+def _gcode_datei(typen, gross=False):
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".gcode")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("; HEADER\nG28\n")
+        if gross:
+            fh.write("G1 X1 Y1\n" * 80000)      # > 2 x 256 KiB
+        fh.write("; CONFIG_BLOCK_START\n; filament_settings_id = \"x\"\n")
+        if typen is not None:
+            fh.write("; filament_type = %s\n" % typen)
+        fh.write("; CONFIG_BLOCK_END\n")
+    return path
+
+
+def build_mat(opts, tool=None, slot="", typen="ASA;ABS;PLA;ASA", box=True,
+              gross=False):
+    pr = FakePrinter(True)
+    kb = FakeBox(tool, slot) if box else None
+    if kb is not None:
+        pr.objects["k2_box"] = kb
+    path = _gcode_datei(typen, gross) if typen != "KEINE_DATEI" else None
+    pr.objects["virtual_sdcard"] = FakeVsd(path)
+    tc = T.PrinterK2NozzleTempComp(FakeConfig(pr, opts))
+    pr.objects["k2_nozzle_tempcomp"] = tc
+    pr.fire("klippy:connect")
+    msgs = []
+    tc.konsole.info = lambda text, **kw: msgs.append(text)
+    return pr, tc, kb, msgs, path
+
+
+def _zuschlag(pr, z=0.2):
+    """Z-Zuschlag, den das Modul bei G1 Z<z> an bed_mesh weitergibt."""
+    seen = []
+    orig = pr.bm.move
+    pr.bm.move = lambda newpos, speed: seen.append(newpos[2]) or orig(newpos, speed)
+    try:
+        pr.gm.g1(100.0, 100.0, z)
+    finally:
+        pr.bm.move = orig
+    return seen[-1] - z
+
+
+def test_kurve_und_material():
+    """08.12.2026: Kurve über zwei Stützwerte (220/260 °C) + Zusatz je
+    Material aus der Druckdatei bzw. dem CFS-Fach."""
+    # --- Bausteine ---------------------------------------------------------
+    k1, k2 = T.stuetzwert(220), T.stuetzwert(260)
+    check("Stützwerte der Stock-Kurve 0,04996 / 0,09076",
+          near(k1, 0.049956) and near(k2, 0.090756), (k1, k2))
+    a, c = T.kurve_koeff(k1, k2)
+    check("kurve_koeff kehrt die Stock-Kurve um",
+          near(a, T.STOCK_A, 1e-12) and near(c, T.STOCK_C, 1e-9), (a, c))
+    a, c = T.kurve_koeff(0.04, 0.10)
+    check("kurve_koeff trifft beide Stützwerte",
+          near(T.stuetzwert(220, 140, a, 0, c), 0.04)
+          and near(T.stuetzwert(260, 140, a, 0, c), 0.10)
+          and 0.04 < T.stuetzwert(240, 140, a, 0, c) < 0.10)
+    try:
+        T.kurve_koeff(0.04, 0.10, ref=230)
+        ok = False
+    except ValueError:
+        ok = True
+    check("kurve_ref über 220 °C abgelehnt", ok)
+    check("Schlüssel: PLA-CF/ASA+/Leerzeichen",
+          T.material_schluessel("PLA-CF") == "pla_cf"
+          and T.material_schluessel("ASA+") == "asa"
+          and T.material_schluessel("  PETG ") == "petg"
+          and T.material_schluessel(None) == "")
+    tab = {"pla": -0.02, "pla_cf": 0.03, "asa": 0.01}
+    check("Zusatz: genau vor Grundtyp, unbekannt 0",
+          T.material_zusatz(tab, "PLA-CF") == (0.03, "pla_cf")
+          and T.material_zusatz(tab, "PLA-HS") == (-0.02, "pla")
+          and T.material_zusatz(tab, "ASA") == (0.01, "asa")
+          and T.material_zusatz(tab, "TPU") == (0.0, "")
+          and T.material_zusatz({}, "PLA") == (0.0, ""))
+    check("filament_type parsen (letzte Zeile, ; und ,)",
+          T.parse_filament_types("; filament_type = ASA;ABS;PLA;ASA\n")
+          == ["ASA", "ABS", "PLA", "ASA"]
+          and T.parse_filament_types("; filament_type = PLA\n; x\n"
+                                     "; filament_type = PETG,PLA\n")
+          == ["PETG", "PLA"]
+          and T.parse_filament_types("G1 X1\n") is None
+          and T.parse_filament_types("; filament_type_x = PLA\n") is None)
+    p_klein, p_gross = _gcode_datei("PLA;ASA"), _gcode_datei("PETG", True)
+    check("Datei lesen: klein und groß (Ende hat den Block)",
+          T.read_filament_types(p_klein) == ["PLA", "ASA"]
+          and os.path.getsize(p_gross) > 2 * T.FILE_SCAN_BYTES
+          and T.read_filament_types(p_gross) == ["PETG"],
+          os.path.getsize(p_gross))
+    check("Datei ohne Angabe -> None",
+          T.read_filament_types(_gcode_datei(None)) is None)
+    W = T.waehle_material
+    check("Materialwahl: Datei+Werkzeug, ein Material, Fach, nichts",
+          W(["ASA", "ABS", "PLA"], 2, "PETG") == ("PLA", "Druckdatei T2")
+          and W(["PLA", "PLA"], None, "")[0] == "PLA"
+          and W(["PLA", "ASA"], None, "PETG") == ("PETG", "CFS-Fach")
+          and W(["PLA", "ASA"], None, "") == ("", "")
+          and W(None, 1, "ASA") == ("ASA", "CFS-Fach")
+          and W(["PLA"], 5, "") == ("", "")
+          and W(["PLA", ""], 1, "TPU") == ("TPU", "CFS-Fach"))
+    check("Gesamtwert begrenzt [-0,10; 0,20]",
+          T.gesamt(0.05, -0.02) == 0.03 or near(T.gesamt(0.05, -0.02), 0.03))
+    check("Gesamtwert Klemmen", T.gesamt(0.19, 0.1) == 0.2
+          and T.gesamt(0.0, -0.3) == -0.1)
+    # --- Modul: PLA aus der Druckdatei (Werkzeug 2) --------------------------
+    opts = {"kurve_220": 0.04, "kurve_260": 0.10, "material_pla": -0.02,
+            "material_asa": 0.01}
+    pr, tc, kb, msgs, _p = build_mat(opts, tool=2)
+    check("Kurve aus Stützwerten: b = 0, max_comp angehoben",
+          tc.core.b == 0.0 and near(tc.core.max_comp, T.STOCK_MAX_COMP)
+          and tc.materials == {"pla": -0.02, "asa": 0.01}, tc.materials)
+    start_print(pr, target=220.0, ref=140.0)
+    add = _zuschlag(pr)
+    check("PLA 220 °C: 0,04 − 0,02 = 0,02 mm", near(add, 0.02, 1e-6), add)
+    st = tc.get_status()
+    check("Status: Material, Quelle, Zusatz, Kurve, Summe",
+          st["material"] == "PLA" and st["material_source"] == "Druckdatei T2"
+          and near(st["material_extra"], -0.02) and near(st["comp_curve"], 0.04)
+          and near(st["comp"], 0.02) and near(st["kurve_220"], 0.04)
+          and near(st["kurve_260"], 0.10)
+          and st["materials"] == {"pla": -0.02, "asa": 0.01}, st)
+    check("eine Konsolenzeile mit Kurve, Material, Summe",
+          len(msgs) == 1 and "Kurve +0.040 mm (220 °C)" in msgs[0]
+          and "Material PLA -0.020 mm" in msgs[0]
+          and "zusammen +0.020 mm" in msgs[0], msgs)
+    for _ in range(5):
+        _zuschlag(pr)
+    check("keine Wiederholung der Zeile", len(msgs) == 1, msgs)
+    pos = pr.gm.pos()
+    check("get_position zieht den Gesamtwert wieder ab",
+          near(pos[2], 0.2, 1e-6), pos)
+    #     Werkzeugwechsel auf ASA (T0), Soll 260: 0,10 + 0,01
+    kb.tool = 0
+    pr.heater.target_temp = 260.0
+    pr.zeit = 5.0                       # Cache abgelaufen
+    add = _zuschlag(pr)
+    check("ASA 260 °C: 0,10 + 0,01 = 0,11 mm", near(add, 0.11, 1e-6), add)
+    check("zweite Konsolenzeile beim Wechsel",
+          len(msgs) == 2 and "Material ASA +0.010 mm" in msgs[1], msgs)
+    #     Cache: innerhalb 1 s keine neue Abfrage an [k2_box]
+    n0 = kb.calls
+    for _ in range(20):
+        _zuschlag(pr)
+    check("Material höchstens 1x je Sekunde bestimmt", kb.calls == n0,
+          (n0, kb.calls))
+    #     Material ohne Eintrag (ABS, T1): nur Kurve, Zeile sagt es
+    kb.tool = 1
+    pr.zeit = 10.0
+    add = _zuschlag(pr)
+    check("ABS ohne Eintrag: nur Kurve 0,10", near(add, 0.10, 1e-6), add)
+    check("Zeile nennt 'kein Eintrag'", "kein Eintrag" in msgs[-1], msgs[-1])
+    #     Fade: oberhalb fade_end kein Zuschlag mehr
+    check("über fade_end 0", near(_zuschlag(pr, z=60.0), 0.0, 1e-9))
+    #     Druck vorbei -> 0
+    pr.ps.state = "complete"
+    check("kein Druck: 0", near(_zuschlag(pr), 0.0))
+    # --- negativer Gesamtwert, Klemme ----------------------------------------
+    pr, tc, kb, msgs, _p = build_mat({"kurve_220": 0.0, "kurve_260": 0.0,
+                                      "material_pla": -0.05}, tool=2)
+    start_print(pr, target=220.0, ref=140.0)
+    add = _zuschlag(pr)
+    check("Kurve 0 + PLA −0,05 = −0,05 (Düse tiefer)", near(add, -0.05, 1e-6),
+          add)
+    check("get_position kehrt auch negativ um",
+          near(pr.gm.pos()[2], 0.2, 1e-6))
+    pr, tc, kb, msgs, _p = build_mat({"kurve_220": 0.2, "kurve_260": 0.2,
+                                      "material_pla": 0.1}, tool=2)
+    start_print(pr, target=220.0, ref=140.0)
+    check("Summe über 0,2 geklemmt", near(_zuschlag(pr), 0.2, 1e-6))
+    # --- nur ein Stützwert gesetzt: der andere = Stock ----------------------
+    pr, tc, kb, msgs, _p = build_mat({"kurve_220": 0.03}, tool=2)
+    st = tc.get_status()
+    check("nur kurve_220: 260 bleibt Stock 0,0908",
+          near(st["kurve_220"], 0.03) and near(st["kurve_260"], 0.090756), st)
+    # --- Fachname statt Druckdatei, ohne [k2_box], unbekannt -----------------
+    pr, tc, kb, msgs, _p = build_mat(opts, tool=None, slot="PLA-HS",
+                                     typen="PLA;ASA")
+    start_print(pr, target=220.0, ref=140.0)
+    check("mehrere Materialien, kein Werkzeug -> Fachname PLA-HS = pla",
+          near(_zuschlag(pr), 0.02, 1e-6)
+          and tc.get_status()["material_source"] == "CFS-Fach")
+    pr, tc, kb, msgs, _p = build_mat(opts, box=False, typen="PLA")
+    start_print(pr, target=220.0, ref=140.0)
+    check("ohne [k2_box], Datei mit einem Material: PLA",
+          near(_zuschlag(pr), 0.02, 1e-6)
+          and tc.get_status()["material"] == "PLA")
+    pr, tc, kb, msgs, _p = build_mat(opts, box=False, typen="KEINE_DATEI")
+    start_print(pr, target=220.0, ref=140.0)
+    check("nichts bekannt: nur Kurve, Material leer",
+          near(_zuschlag(pr), 0.04, 1e-6)
+          and tc.get_status()["material"] == ""
+          and "Material unbekannt" in msgs[0], msgs)
+    #     [k2_box] wirft -> nie ein Fehler in der Bewegung
+    pr, tc, kb, msgs, _p = build_mat(opts, tool=2)
+    kb.active_tool = lambda: 1 / 0
+    start_print(pr, target=220.0, ref=140.0)
+    check("Fehler in [k2_box]: Bewegung läuft, nur Kurve",
+          near(_zuschlag(pr), 0.04, 1e-6))
+    # --- Düse nicht über der Referenz / COMP_Z von Hand: kein Zusatz --------
+    pr, tc, kb, msgs, _p = build_mat(opts, tool=2)
+    start_print(pr, target=140.0, ref=140.0)
+    check("Soll = Referenz (Pause 140 °C): 0, kein Zusatz",
+          near(_zuschlag(pr), 0.0))
+    pr.heater.target_temp = 220.0
+    pr.gcode.run("KTWO_NOZZLE_TEMPCOMP", COMP_Z=0.07)
+    check("COMP_Z von Hand: genau der Wert, ohne Zusatz",
+          near(_zuschlag(pr), 0.07, 1e-6))
+    g = pr.gcode.run("KTWO_NOZZLE_TEMPCOMP")
+    check("Statuszeile nennt Kurve und Material",
+          any("Kurve" in m and "Material" in m for m in g.infos), g.infos)
+    # --- ohne neue Optionen alles wie bisher, still -------------------------
+    pr, tc, kb, msgs, _p = build_mat({}, tool=2)
+    start_print(pr, target=220.0, ref=139.43)
+    check("ohne Optionen: Stock-Wert, keine Konsolenzeile",
+          near(_zuschlag(pr), T.stock_comp(220, 139.43), 1e-9) and msgs == []
+          and not tc.kurve_gesetzt and tc.core.b == T.STOCK_B, msgs)
+    # --- Grenzen der Optionen ------------------------------------------------
+    for bad in ({"material_pla": 0.2}, {"material_pla": -0.11},
+                {"kurve_220": 0.3}, {"kurve_260": -0.01},
+                {"material_": 0.01}, {"kurve_ref": 215}):
+        try:
+            build_mat(bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check("Option außerhalb abgelehnt: %r" % (bad,), ok)
 
 
 def test_config():
@@ -775,8 +1036,8 @@ def test_py39():
 
 def main():
     for fn in (test_formel, test_core, test_kette, test_freigabe,
-               test_mesh_calibrate_und_fade, test_gcode, test_config,
-               test_py39):
+               test_mesh_calibrate_und_fade, test_gcode,
+               test_kurve_und_material, test_config, test_py39):
         try:
             fn()
         except Exception as exc:

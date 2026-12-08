@@ -115,6 +115,72 @@ const WERTE = [
      + "Der Wert gilt für ALLE Materialien, nicht nur für eines. Gemessen "
      + "wurde er bisher nur mit ASA (Erste-Schicht-Test 07.12.2026: glatt ab "
      + "0,09 mm höher, also −0,09); mit PLA noch nicht bestätigt."},
+  {id: "material_pla", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für PLA", sektion: "k2_nozzle_tempcomp",
+   option: "material_pla", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).pla || 0,
+   text: "Zusatz auf den Grundwert, nur wenn PLA gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast." + " Der Drucker erkennt das Material aus der Druckdatei (der Slicer "
+     + "schreibt es je Werkzeug hinein), sonst aus dem Eintrag auf der "
+     + "Seite CFS-Fächer. Varianten wie PLA-CF oder PLA-HS zählen zum "
+     + "Grundmaterial. Beim Druckstart steht in der Konsole, was gilt."},
+  {id: "material_petg", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für PETG", sektion: "k2_nozzle_tempcomp",
+   option: "material_petg", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).petg || 0,
+   text: "Zusatz auf den Grundwert, nur wenn PETG gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
+  {id: "material_abs", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für ABS", sektion: "k2_nozzle_tempcomp",
+   option: "material_abs", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).abs || 0,
+   text: "Zusatz auf den Grundwert, nur wenn ABS gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
+  {id: "material_asa", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für ASA", sektion: "k2_nozzle_tempcomp",
+   option: "material_asa", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).asa || 0,
+   text: "Zusatz auf den Grundwert, nur wenn ASA gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
+  {id: "material_tpu", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für TPU", sektion: "k2_nozzle_tempcomp",
+   option: "material_tpu", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).tpu || 0,
+   text: "Zusatz auf den Grundwert, nur wenn TPU gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
+  {id: "material_pc", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für PC", sektion: "k2_nozzle_tempcomp",
+   option: "material_pc", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).pc || 0,
+   text: "Zusatz auf den Grundwert, nur wenn PC gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
+  {id: "material_pa", gruppe: "Düsenabstand je Material",
+   titel: "Korrektur für PA (Nylon)", sektion: "k2_nozzle_tempcomp",
+   option: "material_pa", typ: "zahl", min: -0.10, max: 0.10,
+   schritt: 0.01, einheit: "mm", standard: 0,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => (s.k2_nozzle_tempcomp.materials || {}).pa || 0,
+   text: "Zusatz auf den Grundwert, nur wenn PA gedruckt wird. Positiv = "
+     + "Düse höher, negativ = Düse tiefer. 0 = nur der Grundwert. Nur "
+     + "eintragen, was du mit dem Erste-Schicht-Test gemessen hast."},
   {id: "pressure_advance", gruppe: "Druckbild",
    titel: "Druckvorschub (Pressure Advance)", sektion: "extruder",
    option: "pressure_advance", typ: "zahl", min: 0, max: 0.2,
@@ -191,6 +257,25 @@ const WERTE = [
      + "bei 220 bis 260 °C. An: der Drucker hebt die Düse um die Differenz "
      + "an (bei 220 °C 0,05 mm, bei 260 °C 0,09 mm). Aus: die erste Schicht "
      + "wird bei heißen Materialien stärker gequetscht."},
+  {id: "kurve_220", gruppe: "Erste Schicht",
+   titel: "Grundwert: Zugabe bei 220 °C (PLA)",
+   sektion: "k2_nozzle_tempcomp", option: "kurve_220", typ: "zahl",
+   min: 0, max: 0.2, schritt: 0.005, einheit: "mm", standard: 0.05,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => s.k2_nozzle_tempcomp.kurve_220,
+   text: "So viel höher fährt die Düse in der ersten Schicht, wenn mit "
+     + "220 °C gedruckt wird. Zusammen mit dem Wert für 260 °C ergibt das "
+     + "eine Kurve; alles dazwischen (z. B. PETG bei 240 °C) rechnet der "
+     + "Drucker selbst aus. Gilt für alle Materialien. Größer = Düse höher "
+     + "(gegen Wellen), kleiner = Düse tiefer (gegen Lücken)."},
+  {id: "kurve_260", gruppe: "Erste Schicht",
+   titel: "Grundwert: Zugabe bei 260 °C (ASA/ABS)",
+   sektion: "k2_nozzle_tempcomp", option: "kurve_260", typ: "zahl",
+   min: 0, max: 0.2, schritt: 0.005, einheit: "mm", standard: 0.09,
+   braucht: s => !!(s.k2_nozzle_tempcomp && "materials" in s.k2_nozzle_tempcomp),
+   aktiv: s => s.k2_nozzle_tempcomp.kurve_260,
+   text: "Wie oben, für 260 °C Düsentemperatur. Der Zuschlag wirkt nur in "
+     + "den unteren Schichten und blendet bis 50 mm Höhe aus."},
   {id: "bett_plus", gruppe: "Erste Schicht",
    titel: "Bett wärmer in der ersten Schicht (ASA/ABS)",
    sektion: "gcode_macro _PI_MESH_STATUS",
@@ -505,7 +590,7 @@ function toast(text, art) {
 
 async function holeStatus() {
   const r = await fetch("/printer/objects/query?configfile=settings"
-    + "&print_stats=state&k2_box");
+    + "&print_stats=state&k2_box&k2_nozzle_tempcomp");
   if (!r.ok) throw new Error("Moonraker HTTP " + r.status);
   return (await r.json()).result.status;
 }
@@ -628,6 +713,13 @@ function zeichne() {
     // sonst gilt die Vorgabe des Moduls
     const sek = settings[w.sektion.toLowerCase()] || {};
     let aktiv = alsWert(w, sek[w.option.toLowerCase()]);
+    // manche Werte meldet das Modul selbst genauer (z. B. die Kurve)
+    if (w.aktiv) {
+      try {
+        const v = alsWert(w, w.aktiv(status));
+        if (v !== null) aktiv = Number(alsText(w, v));
+      } catch (e) { /* Modul fehlt oder ist alt */ }
+    }
     if (aktiv === null) aktiv = w.standard;
     let datei = null;
     for (const n of DATEIEN) {

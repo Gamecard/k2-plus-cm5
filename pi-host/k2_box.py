@@ -3982,6 +3982,49 @@ class PrinterK2Box:
     def _manual(self, letter):
         return self.slot_manual.get(self._box_tnn(letter)) if letter else None
 
+    # -- Auskunft für [k2_nozzle_tempcomp] (08.12.2026, ohne Bus) -----------
+    def _material_typname(self, key):
+        """Fach-/Etikett-Schlüssel -> Materialtyp-Name ('PLA', 'ASA') oder
+        ''. Material-DB zuerst (RFID-Nummer -> Typ), sonst der Schlüssel
+        selbst, wenn er ein Name ist (Seite „CFS-Fächer“ speichert Namen)."""
+        if not key:
+            return ""
+        name = self._orca_name(key)
+        if name:
+            return str(name)
+        key = str(key)
+        return key if re.search(r"[A-Za-z]", key) else ""
+
+    def active_tool(self):
+        """Werkzeug-Index (T<n> der Druckdatei) des gerade geladenen
+        CFS-Fachs, None = nichts geladen bzw. Quelle extern. Wirft nie."""
+        try:
+            if self.source == SOURCE_EXTERN:
+                return None
+            ctl = self.controller
+            letter = ctl.loaded_slot if ctl is not None else None
+            if not letter:
+                return None
+            return self._tool_of_tnn(self._box_tnn(letter))
+        except Exception:
+            return None
+
+    def active_material_name(self):
+        """Materialtyp des gerade geladenen Fachs (RFID bzw. Seite
+        „CFS-Fächer“) oder der externen Spule, '' = unbekannt. Wirft nie."""
+        try:
+            if self.source == SOURCE_EXTERN:
+                return self._material_typname(
+                    (self.extern_material or {}).get("type"))
+            ctl = self.controller
+            letter = ctl.loaded_slot if ctl is not None else None
+            if not letter:
+                return ""
+            eff = self._slot_material_status().get(letter) or {}
+            return self._material_typname(eff.get("type"))
+        except Exception:
+            return ""
+
     def _manual_letters(self):
         """{Buchstabe: Handwert} der konfigurierten Box (Runout-Auswahl)."""
         out = {}

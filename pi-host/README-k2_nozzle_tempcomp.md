@@ -65,6 +65,9 @@ Alle 17 Werte-Tupel aus den Live-Logs rechnen sich exakt nach (Test).
 | `enable` | True | AN wie Stock (Stock nutzt es live). `False` = nie aktiv |
 | `a`, `b`, `c` | 5.1e-06, 0.0, 0.017316 | Stock-Koeffizienten |
 | `max_comp` | 0.181 | Obergrenze der Kennlinie (0 … 0,2). Die Endklemme 0 … 0,2 ist **fest** |
+| `kurve_220`, `kurve_260` | leer (= a/b/c) | Seit 08.12.2026: Zuschlag in mm bei 220 °C bzw. 260 °C Düsen-Soll (0 … 0,2), bezogen auf `kurve_ref`. Daraus a und c (b = 0): a = (k260 − k220)/(ΔT260² − ΔT220²), c = k220 − a·ΔT220². Fehlt einer, gilt für ihn der Stock-Wert (0,04996 bzw. 0,09076); `max_comp` wird auf den größeren Stützwert angehoben |
+| `kurve_ref` | 140 | Düsentemperatur beim Antasten, auf die sich die Stützwerte beziehen (`g28_ext_temp`) |
+| `material_<name>` | keine | Korrektur je Material in mm (−0,10 … +0,10), z. B. `material_pla: -0.02`. Addiert sich im Druck auf den Kurvenwert und blendet genauso mit dem Netz aus; Summe begrenzt auf −0,10 … +0,20 mm. Material = `; filament_type = …` der Druckdatei mit dem Werkzeug des geladenen CFS-Fachs (`[k2_box]` `active_tool()`), ohne geladenes Fach nur bei genau einem Material in der Datei, sonst der Fachname (`active_material_name()`); unbekannt = kein Zusatz. `PLA-CF` zählt zu `pla`, ein Eintrag `material_pla_cf` hat Vorrang. Kein Zusatz, solange die Düse nicht über der Referenz liegt oder `COMP_Z=` von Hand gilt. Je Änderung eine Konsolenzeile „Düsenabstand erste Schicht: Kurve …, Material …, zusammen …“ |
 | `fade_with_mesh` | True | wie Stock mit dem Netz-Fade ausblenden; False = konstanter Zuschlag |
 | `ref_on_mesh_calibrate` | True | Referenz auch nach `BED_MESH_CALIBRATE` |
 | `heater` | extruder | Düsen-Heizung |
@@ -82,7 +85,9 @@ Alle 17 Werte-Tupel aus den Live-Logs rechnen sich exakt nach (Test).
 
 Status-Objekt `printer.k2_nozzle_tempcomp`: `enabled`, `active`, `reason`,
 `comp`, `applied` (zuletzt addiert, inkl. Fade), `target`, `ref_temperature`,
-`ref_source`, `a`, `b`, `c`, `max_comp`, `fade_with_mesh`, `forced`, `recalcs`.
+`ref_source`, `a`, `b`, `c`, `max_comp`, `fade_with_mesh`, `forced`, `recalcs`; seit 08.12.2026 zusätzlich
+`comp_curve`, `material`, `material_source`, `material_extra`, `materials`, `kurve_220`, `kurve_260`
+(`comp` = Gesamtwert Kurve + Material).
 
 Im klippy.log steht bei jeder Neurechnung die Stock-Logzeile
 `get_z_now_comp now_comp:… target_temp:… G28_temp:…`. Sie lässt sich direkt mit

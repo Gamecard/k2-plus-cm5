@@ -119,6 +119,23 @@ for (const w of L.WERTE) {
   for (const n of L.DATEIEN) { const x = L.findeOption(dateien[n], w.sektion, w.option); if (x.zeile >= 0) { f = x; break; } }
   if (f) check(w.id + ": Wert in der Datei lesbar und gültig", L.alsWert(w, f.wert) !== null && L.pruefe(w, L.alsWert(w, f.wert)) === "", f.wert);
 }
+// 9) Kurve + Korrektur je Material ([k2_nozzle_tempcomp], 08.12.2026)
+{
+  const ids = ["kurve_220", "kurve_260", "material_pla", "material_petg", "material_abs", "material_asa", "material_tpu"];
+  check("Kurve und Materialien in der Liste", ids.every(i => W[i]), ids.filter(i => !W[i]));
+  check("Kurve: 3 Nachkommastellen, Grenzen 0..0,2", L.alsText(W.kurve_220, 0.045) === "0.045" && L.pruefe(W.kurve_220, 0.21) !== "" && L.pruefe(W.kurve_220, -0.01) !== "" && L.pruefe(W.kurve_260, 0.2) === "");
+  check("Material: ±0,10 erlaubt, mehr nicht", L.pruefe(W.material_pla, -0.1) === "" && L.pruefe(W.material_pla, 0.1) === "" && L.pruefe(W.material_pla, 0.11) !== "" && L.alsText(W.material_pla, -0.02) === "-0.02");
+  // ohne Einträge in der Datei: Zeilen kommen direkt unter den Abschnittskopf
+  const ohne = Object.assign({}, dateien, {"k2-module.cfg": dateien["k2-module.cfg"].split("\n").filter(z => !/^(kurve_|material_)/.test(z)).join("\n")});
+  const neu = L.aendereDateien(ohne, [{w: W.kurve_220, wert: 0.045}, {w: W.material_pla, wert: -0.02}]);
+  const z = neu["k2-module.cfg"].split("\n"), k = z.indexOf("[k2_nozzle_tempcomp]");
+  check("neue Optionen unter [k2_nozzle_tempcomp]", k >= 0 && z.slice(k + 1, k + 3).sort().join("|") === "kurve_220: 0.045|material_pla: -0.02", z.slice(k, k + 4));
+  check("genau 2 Zeilen mehr, sonst nichts", z.length === ohne["k2-module.cfg"].split("\n").length + 2 && Object.keys(neu).join() === "k2-module.cfg");
+  const neu2 = L.aendereDateien(neu, [{w: W.material_pla, wert: 0.03}]);
+  check("vorhandene Materialzeile wird ersetzt, nicht verdoppelt", (neu2["k2-module.cfg"].match(/^material_pla:/mg) || []).length === 1 && /^material_pla: 0\.03$/m.test(neu2["k2-module.cfg"]));
+  check("braucht: nur mit neuem Modul", W.kurve_220.braucht({k2_nozzle_tempcomp: {enabled: true}}) === false && W.kurve_220.braucht({k2_nozzle_tempcomp: {materials: {}}}) === true && W.material_asa.braucht({}) === false);
+  check("aktiv: Kurve und Material aus dem Modulstatus", W.kurve_220.aktiv({k2_nozzle_tempcomp: {kurve_220: 0.04996}}) === 0.04996 && W.material_pla.aktiv({k2_nozzle_tempcomp: {materials: {pla: -0.02}}}) === -0.02 && W.material_asa.aktiv({k2_nozzle_tempcomp: {materials: {}}}) === 0);
+}
 check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
 
 console.log("ERGEBNIS: " + (fehler ? fehler + " FEHLER" : "ok") + " (" + ok + "/" + (ok + fehler) + " Prüfungen ok)");
