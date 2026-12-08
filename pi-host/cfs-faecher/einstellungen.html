@@ -641,6 +641,8 @@ function summe(grund, zusatz) {
 // nebeneinander, jedes mit anderer Z-Zugabe, sonst wie die erste Schicht
 // aus dem Slicer (0,2 mm, Bahnbreite 0,5, Füllung 105 mm/s, Fluss 0,95).
 const TEST_ZUGABEN = [-0.06, -0.03, 0, 0.03, 0.06];
+// Feldgrößen (Breite x Tiefe in mm): groß zeigt Wellen am sichersten
+const TEST_GROESSEN = {gross: [55, 80], mittel: [45, 60], klein: [35, 45]};
 // Vorgaben je Material: Düse, Bett, Kammer (0 = nicht vorheizen), Beschleunigung
 const TEST_MATERIAL = {
   pla: [220, 50, 0, 500], petg: [240, 70, 0, 500], abs: [250, 100, 50, 2000],
@@ -650,7 +652,8 @@ const TEST_MATERIAL = {
 function testGcode(o) {
   const SCHICHT = 0.2, BREITE = 0.5, FLUSS = 0.95;
   const V_RAND = 60, V_FUELL = 105, V_FAHRT = 200;
-  const FELD_B = 55, FELD_T = 80, LUECKE = 10, MITTE_X = 175, MITTE_Y = 180;
+  const [FELD_B, FELD_T] = o.feld || [55, 80];
+  const LUECKE = 10, MITTE_X = 175, MITTE_Y = 180;
   const FIL = Math.PI * Math.pow(1.75 / 2, 2);
   const QUER = (BREITE - SCHICHT) * SCHICHT + Math.PI * Math.pow(SCHICHT / 2, 2);
   const ABSTAND = BREITE - SCHICHT * (1 - Math.PI / 4);
@@ -1106,7 +1109,15 @@ function zeichneAssistent() {
       <div><label>Düse °C</label><input type="number" id="as-duese" min="180" max="300" step="5"></div>
       <div><label>Bett °C</label><input type="number" id="as-bett" min="0" max="110" step="5"></div>
       <div><label>Kammer-Soll °C (0 = aus)</label><input type="number" id="as-kammer" min="0" max="60" step="5"></div>
+      <div><label>Feldgröße</label><select id="as-groesse">
+        <option value="gross">groß 55 × 80 mm (ca. 10 min)</option>
+        <option value="mittel">mittel 45 × 60 mm (ca. 6 min)</option>
+        <option value="klein">klein 35 × 45 mm (ca. 4 min)</option></select></div>
     </div>
+    <p class="hinweis" style="margin:-4px 0 10px">Feldgröße: Wellen bauen
+    sich erst über eine gewisse Strecke auf, deshalb zeigt das große Feld
+    sie am sichersten. Kleinere Felder sparen Zeit und Filament; siehst du
+    darauf keinen Unterschied zwischen den Feldern, nimm die nächste Größe.</p>
     <p class="hinweis" style="margin:-4px 0 10px">Kammer-Soll ist die
     Temperatur, auf die die Kammerheizung heizt. Der Druck wartet nicht, bis
     sie erreicht ist: Er beginnt schon bei der Starttemperatur (ASA/ABS
@@ -1163,6 +1174,7 @@ function zeichneAssistent() {
     $("#as-mat").value = merk.mat; $("#as-fach").value = String(merk.werkzeug);
   }
   setze();
+  if (merk && TEST_GROESSEN[merk.groesse]) $("#as-groesse").value = merk.groesse;
   if (merk && merk.mat === $("#as-mat").value && merk.temp) {
     $("#as-duese").value = merk.temp[0]; $("#as-bett").value = merk.temp[1]; $("#as-kammer").value = merk.temp[2];
   }
@@ -1191,8 +1203,10 @@ async function testStarten() {
         + duese + " °C / Bett " + bett + " °C" + (kammer ? " / Kammer " + kammer + " °C" : "")
         + ", lädt " + name + " aus Fach " + fach + " und druckt fünf Felder.")) return;
     $("#as-start").disabled = true;
+    const groesse = $("#as-groesse").value;
     const text = testGcode({werkzeug, duese, bett, kammer, pa: 0, material: name,
-                            accel: TEST_MATERIAL[m][3]});
+                            accel: TEST_MATERIAL[m][3],
+                            feld: TEST_GROESSEN[groesse] || TEST_GROESSEN.gross});
     const datei = "Erste-Schicht-Test_" + name + ".gcode";
     const fd = new FormData();
     fd.append("root", "gcodes");
@@ -1204,7 +1218,7 @@ async function testStarten() {
     if (!r.ok) { const j = await r.json().catch(() => ({}));
       throw new Error((j.error && j.error.message) || ("Start HTTP " + r.status)); }
     localStorage.setItem(MERK, JSON.stringify({mat: m, werkzeug, zeit: Date.now(),
-      basis: zustand[w.id].aktiv || 0, temp: [duese, bett, kammer]}));
+      basis: zustand[w.id].aktiv || 0, temp: [duese, bett, kammer], groesse}));
     toast("Testdruck läuft (" + datei + "). Wenn er fertig ist: bestes Feld hier anklicken.", "ok");
     status = await holeStatus();
     $("#status").textContent = "Drucker: " + ((status.print_stats || {}).state || "?");

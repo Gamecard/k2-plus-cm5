@@ -32,7 +32,11 @@ ZUGABEN = ([float(x) for x in sys.argv[9].split(",")] if len(sys.argv) > 9
 SCHICHT, BREITE, FLUSS = 0.2, 0.5, 0.95
 V_RAND, V_FUELL, V_FAHRT = 60.0, 105.0, 200.0   # mm/s
 ACCEL_TEST, ACCEL_STD = ACCEL_ARG, 30000
-FELD_B, FELD_T, LUECKE = 55.0, 80.0, 10.0
+# Feldgröße: 10. Argument "BxT" in mm, z. B. "40x50" (kleiner = schneller, aber
+# Wellen bauen sich erst über eine gewisse Strecke auf)
+FELD_B, FELD_T = ([float(x) for x in sys.argv[10].lower().split("x")]
+                  if len(sys.argv) > 10 else [55.0, 80.0])
+LUECKE = 10.0
 MITTE_X, MITTE_Y = 175.0, 180.0
 FIL = math.pi * (1.75 / 2) ** 2
 # Bahnquerschnitt und Bahnabstand wie im Slicer (Rechteck mit Halbkreisen)

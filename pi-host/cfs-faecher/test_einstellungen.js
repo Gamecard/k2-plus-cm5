@@ -9,7 +9,7 @@ const a = html.indexOf("// --- LOGIK BEGIN"), b = html.indexOf("// --- LOGIK END
 if (a < 0 || b < 0) { console.log("ERGEBNIS: FEHLER (Marken fehlen)"); process.exit(1); }
 const L = new Function(html.slice(a, b) + "\nreturn {DATEIEN, WERTE, zeilenTeile, "
   + "findeOption, setzeOption, alsText, alsWert, pruefe, gleich, zeige, "
-  + "aendereDateien, stempel, kurve, summe, MATERIAL_TEMP, testGcode, neueKorrektur, TEST_ZUGABEN, TEST_MATERIAL};")();
+  + "aendereDateien, stempel, kurve, summe, MATERIAL_TEMP, testGcode, neueKorrektur, TEST_ZUGABEN, TEST_MATERIAL, TEST_GROESSEN};")();
 const dir = process.argv[2] || path.join(__dirname, "..", "config-pi");
 const dateien = {};
 for (const n of L.DATEIEN) dateien[n] = fs.readFileSync(path.join(dir, n), "utf8");
@@ -160,7 +160,9 @@ for (const w of L.WERTE) {
   const faelle = [
     {name: "PLA Fach C", o: {werkzeug: 2, duese: 220, bett: 50, kammer: 0, accel: 500, pa: 0, material: "PLA"}, arg: ["2", "220", "50", "0", "500", "0", "PLA", zug]},
     {name: "ASA Fach A mit Kammer", o: {werkzeug: 0, duese: 260, bett: 100, kammer: 55, accel: 2000, pa: 0.037, material: "ASA"}, arg: ["0", "260", "100", "55", "2000", "0.037", "ASA", zug]},
-    {name: "PETG Fach D", o: {werkzeug: 3, duese: 240, bett: 70, kammer: 0, accel: 500, pa: 0, material: "PETG"}, arg: ["3", "240", "70", "0", "500", "0", "PETG", zug]}];
+    {name: "PETG Fach D", o: {werkzeug: 3, duese: 240, bett: 70, kammer: 0, accel: 500, pa: 0, material: "PETG"}, arg: ["3", "240", "70", "0", "500", "0", "PETG", zug]},
+    {name: "ASA mittel 45x60", o: {werkzeug: 0, duese: 260, bett: 100, kammer: 55, accel: 2000, pa: 0, material: "ASA", feld: [45, 60]}, arg: ["0", "260", "100", "55", "2000", "0", "ASA", zug, "45x60"]},
+    {name: "PLA klein 35x45", o: {werkzeug: 1, duese: 220, bett: 50, kammer: 0, accel: 500, pa: 0, material: "PLA", feld: [35, 45]}, arg: ["1", "220", "50", "0", "500", "0", "PLA", zug, "35x45"]}];
   let py = true;
   try { cp.execFileSync("python3", ["--version"], {stdio: "ignore"}); } catch (e) { py = false; }
   if (!py || !fs.existsSync(gen)) console.log("SKIP Vergleich mit erste_schicht.py (python3 bzw. Generator fehlt)");
@@ -207,6 +209,26 @@ for (const w of L.WERTE) {
   check("Testdatei: Filament 1,5 bis 2,1 m", esum > 1500 && esum < 2100, esum);
   check("Testdatei: Start/Ende/Werkzeug/Material", zeilen.includes("START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50") && zeilen.includes("T2") && zeilen.includes("END_PRINT") && zeilen.includes("; filament_type = PLA") && !g.includes("M191"));
   check("Vorgaben je Material vollständig und plausibel", L.WERTE.filter(w => w.id.startsWith("material_")).every(w => { const v = L.TEST_MATERIAL[w.id.slice(9)]; return v && v[0] >= 200 && v[0] <= 300 && v[1] >= 40 && v[1] <= 110 && v[2] >= 0 && v[2] <= 60; }));
+  // kleinere Felder: Ziffer und Striche bleiben im Feld, alles im Bett, weniger Filament
+  for (const [gname, fe] of Object.entries(L.TEST_GROESSEN)) {
+    const gg = L.testGcode({werkzeug: 2, duese: 220, bett: 50, kammer: 0, accel: 500, pa: 0, material: "PLA", feld: fe});
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, es = 0, feld = 0, ok = true, x = 0, y = 0;
+    const links = 175 - (5 * fe[0] + 40) / 2, vorn = 180 - fe[1] / 2;
+    for (const ln of gg.split("\n")) {
+      if (ln.startsWith("EXCLUDE_OBJECT_START")) feld = Number(ln.split("_").pop());
+      if (ln.startsWith("EXCLUDE_OBJECT_END")) feld = 0;
+      if (!ln.startsWith("G1")) continue;
+      let nx = x, ny = y, hatE = false, e = 0;
+      for (const t of ln.split(" ").slice(1)) { const v = Number(t.slice(1));
+        if (t[0] === "X") nx = v; if (t[0] === "Y") ny = v; if (t[0] === "E") { hatE = true; e = v; } }
+      if (feld && hatE) { es += e; x0 = Math.min(x0, nx); x1 = Math.max(x1, nx); y0 = Math.min(y0, ny); y1 = Math.max(y1, ny);
+        const xa = links + (feld - 1) * (fe[0] + 10);
+        if (nx < xa - 0.01 || nx > xa + fe[0] + 0.01 || ny < vorn - 10.01 || ny > vorn + fe[1] + 0.01) ok = false; }
+      x = nx; y = ny;
+    }
+    check("Größe " + gname + " " + fe.join("x") + ": alles im eigenen Feld und im Bett", ok && x0 >= 5 && x1 <= 345 && y0 >= 5 && y1 <= 345, [x0, x1, y0, y1]);
+    check("Größe " + gname + ": Filament passt zur Fläche", Math.abs(es / (5 * fe[0] * fe[1] * 0.2 / 2.405) - 0.97) < 0.06, es);
+  }
   check("Feld -> neue Korrektur (addiert auf den geltenden Wert, ±0,10)", L.neueKorrektur(0, 0.03) === 0.03 && L.neueKorrektur(0.03, -0.06) === -0.03 && L.neueKorrektur(-0.02, 0) === -0.02 && L.neueKorrektur(0.09, 0.06) === 0.1 && L.neueKorrektur(-0.08, -0.06) === -0.1);
 }
 check("braucht: altes Modul gesperrt, neues frei", W.recut_tries.braucht({k2_box: {}}) === false && W.recut_tries.braucht({k2_box: {recut_total: 0}}) === true);
