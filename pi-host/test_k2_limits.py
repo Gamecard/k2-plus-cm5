@@ -921,7 +921,8 @@ def test_makros():
 
     # CALIBRATE_CUT_POS (cutcal.cfg)
     cut = TB._macro_sources(os.path.join(_HERE, "config-pi", "cutcal.cfg"))
-    p = TB._rprinter(param, kcfg)
+    # kein Druck (seit 12.12.2026 im Druck gesperrt; _rprinter: „printing“)
+    p = TB._rprinter(param, kcfg, print_stats={"state": "standby"})
     p["k2_motor"] = {"allow_write": True, "homing_active": False,
                      "cut_cal": {"active": False}}
     p["filament_switch_sensor filament_sensor"] = {"enabled": True,

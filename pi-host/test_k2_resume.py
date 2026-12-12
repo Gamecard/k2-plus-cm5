@@ -738,12 +738,20 @@ def test_makros():
           "{% if cancel and bett_soll > 0" in tx and
           tx.index("KTWO_RESUME_BETT_HALTEN") > tx.index("TURN_OFF_HEATERS FORCE=1"))
     r = _render(cp, "gcode_macro _PI_WIEDEREINSTIEG_VORDRUCK", {"E": "25"},
-                {"k2_box": {"allow_move": True}})
+                {"k2_box": {"allow_move": True, "change_enabled": True},
+                 "gcode_macro _PI_FREIGABE": {"allow_move": True}})
     check("PRIME am Schacht", r[0] == "KTWO_BOX_GO_EXTRUDE_POS" and
           "G1 E25.0 F300" in r and r[-1] == "KTWO_BOX_SAFE_POS", r)
     r = _render(cp, "gcode_macro _PI_WIEDEREINSTIEG_VORDRUCK", {}, {})
     check("PRIME ohne Schacht-Freigabe: keine Extrusion",
           not any(l.startswith("G1") for l in r), r)
+    # nur allow_move ohne allow_write (change_enabled False): GO_EXTRUDE_POS
+    # würde in _fail laufen (PAUSE) -> kein Vordrucken (12.12.2026)
+    r = _render(cp, "gcode_macro _PI_WIEDEREINSTIEG_VORDRUCK", {},
+                {"k2_box": {"allow_move": True, "change_enabled": False},
+                 "gcode_macro _PI_FREIGABE": {"allow_move": True}})
+    check("PRIME ohne allow_write: kein Schacht, keine Extrusion",
+          not any(l.startswith(("G1", "KTWO_BOX_GO")) for l in r), r)
     r = _render(cp, "gcode_macro _PI_WIEDEREINSTIEG_BOX_START", {},
                 {"k2_box": {"change_enabled": True}})
     check("BOX_START wie START_PRINT", r == ["KTWO_BOX_PRINT_START"], r)
@@ -753,12 +761,13 @@ def test_makros():
             "configfile": {"settings": {"bed_mesh": {"mesh_min": [5, 5],
                                                      "mesh_max": [345, 345]},
                                         "printer": {"max_accel": 5000}}},
-            "k2_motor": {"allow_write": True}}
+            "k2_motor": {"allow_write": True, "ready": True,
+                         "init_status": "ready"}}
     pr = dict(base)
     pr["k2_resume"] = {"z_home_at": [175.0, 280.0]}
     r = _render(cp, "homing_override", {"Z": "0"}, pr)
-    check("G28 Z an freiem Punkt (k2_resume)", "G1 X175.0 Y280.0 F12000" in r,
-          r)
+    check("G28 Z an freiem Punkt (k2_resume)", "G1 X175.0 Y280.0 F12000" in r
+          and not any(l.startswith("ERROR") for l in r), r)
     pr["k2_resume"] = {"z_home_at": None}
     r = _render(cp, "homing_override", {"Z": "0"}, pr)
     check("G28 Z sonst Bettmitte", "G1 X175.0 Y175.0 F12000" in r, r)

@@ -5404,6 +5404,12 @@ def test_duesenmaterial_drucktemperatur():
     assert plan and "255 °C" in plan[0] and "alt 255" in plan[0], plan
     assert any("zuletzt mit 255 °C gedruckt" in m for m in infos), infos
     assert "M109 S255" in sc, [l for l in sc if l.startswith("M10")]
+    #    12.12.2026: auch der EINZUG heizt auf das Düsen-Material (255), nicht
+    #    nur auf das neue (220) – keine Heizzeile unter 255 in der Kette
+    m109 = [float(l.split("S")[1]) for l in sc if l.startswith("M109 S")]
+    assert m109 and min(m109) >= 255.0, [l for l in sc if l.startswith("M10")]
+    assert any("Einzug T1C" in m and "zuletzt mit 255" in m for m in infos), \
+        [m for m in infos if "zuletzt" in m]
     #    danach ist PLA in der Düse: Temperatur erst unbekannt, dann 220
     assert "temp" not in mod2.remain_material
     mod2._track_nozzle_temp()
@@ -6260,8 +6266,10 @@ def test_c3_pause_cancel_neuer_druck():
     mod.cmd_end_print(g)
     assert any("übersprungen – Wechsel aktiv oder Wechsel-Fehler offen" in m
                for m in g.infos), g.infos
-    # CANCEL_PRINT: Kopf leer -> nicht entladen (Meldung), Sperre steht bis
-    # CANCEL_PRINT_BASE, danach zurückgesetzt
+    # CANCEL_PRINT: Kopf UND Hub leer -> nicht entladen (Meldung), Sperre
+    # steht bis CANCEL_PRINT_BASE, danach zurückgesetzt. (Hub belegt:
+    # test_abbruch_hub_belegt_rueckzug)
+    bus.hub_mask = 0x00
     n, nb = len(printer.gcode.scripts), len(bus.calls)
     inf, rinf, err = _cancel_print(printer, mod)
     assert err, "chain_error bleibt bis nach CANCEL_PRINT_BASE"
@@ -6270,8 +6278,10 @@ def test_c3_pause_cancel_neuer_druck():
         printer.gcode.raw[-2:]
     assert not [l for l in printer.gcode.scripts[n:]
                 if l.startswith(("G0", "G1", "M109"))], printer.gcode.scripts[n:]
-    # einziger Frame: Box-ERROR quittieren (wie KTWO_BOX_ERROR_CLEAR)
-    assert [(c[1], tuple(c[2])) for c in bus.calls[nb:]] == [(0x04, (0, 1))]
+    # Frames: Hub lesen (0x08 [01], lesend, 12.12.2026) und Box-ERROR
+    # quittieren (wie KTWO_BOX_ERROR_CLEAR) – keine Mechanik
+    assert [(c[1], tuple(c[2])) for c in bus.calls[nb:]] == [
+        (0x08, (0x01,)), (0x04, (0, 1))], bus.calls[nb:]
     st = mod.get_status()
     assert st["chain_error"] == "" and not st["change_aborted"] \
         and st["pending_resume_z"] is None and st["chain_error_step"] == "" \
@@ -6539,7 +6549,9 @@ def test_c2_abbruch_flag():
                for m in infos), infos
     assert any("FLUSH übersprungen" in m for m in infos), infos
     assert not [l for l in sc if l.startswith("G1 E18")], "kein Spülen"
-    # ... CANCEL_PRINT danach: Entladen läuft trotz Flag (Kopf leer -> nichts)
+    # ... CANCEL_PRINT danach: Entladen läuft trotz Flag (Kopf und Hub leer
+    # -> nichts)
+    bus.hub_mask = 0x00
     g = FakeGcmd({"CANCEL": "1"})
     mod.cmd_end_print(g)
     assert any("Kopf-Filamentsensor leer" in m for m in g.infos), g.infos
@@ -7629,6 +7641,231 @@ def test_box_wiederanmeldung():
             "allow_write=False sendet nichts" % K.POLL_WARN_FAILS)
 
 
+def test_makros_unload_load_cfs():
+    """12.12.2026 live: Faden aus Fach B steckte nach Einzug-Abbruch (0x0c)
+    nur am Hub-Sensor, Kopf leer -> UNLOAD_CFS meldete „nichts zu tun“.
+    Außerdem verlangt KTWO_BOX_PRE_OPT xyz referenziert (_homed_ok), die
+    Makros referenzierten nur X/Y. LOAD_CFS (neu) = Gegenstück."""
+    try:
+        env, macros, kcfg, param = _render_env()
+    except ImportError:
+        return "SKIP (jinja2 fehlt)"
+
+    def kb(**k):
+        d = {"source": "cfs", "ready": True, "change_enabled": True,
+             "chain_error": "", "state_name": "STATE_IDLE",
+             "head_filament": False, "loaded_slot": None, "loaded_tnn": "",
+             "hub_mask": 0, "box_addr": 1}
+        d.update(k)
+        return d
+
+    def pr(k2, homed="xyz", state="standby"):
+        return _rprinter(param, kcfg, k2_box=k2,
+                         toolhead={"homed_axes": homed},
+                         print_stats={"state": state},
+                         pause_resume={"is_paused": False})
+
+    def raises(name, printer, txt, params=None):
+        try:
+            out, _m = _render(env, macros, name, printer, params)
+        except _RenderRaise as exc:
+            assert txt in str(exc), exc
+            return
+        raise AssertionError("%s hätte verweigern müssen: %s" % (name, out))
+
+    # --- UNLOAD_CFS ---------------------------------------------------
+    # nichts nirgends -> Fehler, nichts bewegt
+    raises("UNLOAD_CFS", pr(kb()), "nichts zu tun")
+    # Live-Fall: Kopf leer, Hub B, nur X/Y referenziert -> nur Box-Rückzug
+    out, msgs = _render(env, macros, "UNLOAD_CFS", pr(kb(hub_mask=2), "xy"))
+    assert "KTWO_BOX_RETRUDE FORCE=1" in out and "KTWO_BOX_CUT" not in out \
+        and "KTWO_BOX_PRE_OPT" not in out and "G28" not in out \
+        and not any(l.startswith(("M104 S", "M109")) for l in out), out
+    assert any("Hub 0x02" in m for m in msgs), msgs
+    # ... ohne jede Referenzierung -> G28 X Y genügt (Schacht)
+    out, _m = _render(env, macros, "UNLOAD_CFS", pr(kb(hub_mask=2), ""))
+    assert out[0] == "G28 X Y" and "KTWO_BOX_RETRUDE FORCE=1" in out, out
+    # Filament im Kopf, Z nicht referenziert -> volles G28 vor PRE_OPT
+    k = kb(head_filament=True, loaded_slot="A", loaded_tnn="T1A", hub_mask=1)
+    out, _m = _render(env, macros, "UNLOAD_CFS", pr(k, "xy"))
+    assert out[0] == "G28" and out.index("G28") < out.index("KTWO_BOX_PRE_OPT"), out
+    assert out[out.index("KTWO_BOX_PRE_OPT"):out.index("KTWO_BOX_PRE_OPT") + 3] \
+        == ["KTWO_BOX_PRE_OPT", "KTWO_BOX_CUT", "KTWO_BOX_RETRUDE"], out
+    assert "M104 S0" in out and "FORCE=1" not in " ".join(out), out
+    out, _m = _render(env, macros, "UNLOAD_CFS", pr(k, "xyz"))
+    assert not any(l.startswith("G28") for l in out), out
+    raises("UNLOAD_CFS", pr(k, state="paused"), "nicht während eines Drucks")
+    raises("UNLOAD_CFS", pr(kb(hub_mask=2, chain_error="x")), "Wechsel-Fehler")
+    # Hub unbekannt (None, Box-Ereignis) -> nicht „nichts zu tun“, Box-Rückzug
+    out, msgs = _render(env, macros, "UNLOAD_CFS", pr(kb(hub_mask=None)))
+    assert "KTWO_BOX_RETRUDE FORCE=1" in out \
+        and any("Hub unbekannt" in m for m in msgs), (out, msgs)
+    # Kopfsensor unbekannt (None) -> volle Kette (heizt, schneidet, M104 S0)
+    k = kb(head_filament=None, hub_mask=2)
+    out, _m = _render(env, macros, "UNLOAD_CFS", pr(k))
+    assert "KTWO_BOX_PRE_OPT" in out and "M104 S0" in out \
+        and "KTWO_BOX_RETRUDE FORCE=1" not in out, out
+
+    # --- LOAD_CFS -----------------------------------------------------
+    raises("LOAD_CFS", pr(kb()), "SLOT=A, B, C oder D", {})
+    raises("LOAD_CFS", pr(kb()), "SLOT=A, B, C oder D", {"SLOT": "E"})
+    raises("LOAD_CFS", pr(kb()), "BOX=5", {"SLOT": "A", "BOX": "5"})
+    raises("LOAD_CFS", pr(kb(), state="printing"), "nicht während",
+           {"SLOT": "B"})
+    raises("LOAD_CFS", pr(kb(source="extern")), "LOAD_FILAMENT",
+           {"SLOT": "B"})
+    out, _m = _render(env, macros, "LOAD_CFS", pr(kb(), "xy"), {"SLOT": "b"})
+    assert out[0] == "G28", out
+    i = out.index("KTWO_BOX_PRE_OPT TNN=T1B SOURCE=T")
+    assert out[i:i + 8] == [
+        "KTWO_BOX_PRE_OPT TNN=T1B SOURCE=T", "KTWO_BOX_CUT", "KTWO_BOX_RETRUDE",
+        "KTWO_BOX_EXTRUDE TNN=T1B", "KTWO_BOX_WASTE",
+        "KTWO_BOX_FLUSH TNN=T1B TOOL=1", "KTWO_BOX_END_OPT RETURN=0",
+        "KTWO_BOX_SAFE_POS"], out
+    assert "M104 S0" in out, out
+    raises("LOAD_CFS", pr(kb()), "BOX=2 nicht angeschlossen",
+           {"SLOT": "D", "BOX": "2"})
+    out, _m = _render(env, macros, "LOAD_CFS", pr(kb(box_addr=2)),
+                      {"SLOT": "D", "BOX": "2"})
+    assert "KTWO_BOX_FLUSH TNN=T2D TOOL=7" in out \
+        and not any(l.startswith("G28") for l in out), out
+    # schon geladen -> nichts bewegt
+    k = kb(head_filament=True, loaded_slot="B", loaded_tnn="T1B", hub_mask=2)
+    out, msgs = _render(env, macros, "LOAD_CFS", pr(k), {"SLOT": "B"})
+    assert out == [] and any("schon geladen" in m for m in msgs), (out, msgs)
+    # alle aufgerufenen KTWO-Befehle existieren im Modul
+    src = open(os.path.join(_HERE, "k2_box.py"), encoding="utf-8").read()
+    for name in ("KTWO_BOX_RETRUDE", "KTWO_BOX_SAFE_POS", "KTWO_BOX_PRE_OPT",
+                 "KTWO_BOX_CUT", "KTWO_BOX_EXTRUDE", "KTWO_BOX_WASTE",
+                 "KTWO_BOX_FLUSH", "KTWO_BOX_END_OPT"):
+        assert '"%s"' % name in src, name
+    return "UNLOAD_CFS Hub-Fall + Referenzierung, LOAD_CFS SLOT/BOX"
+
+
+def test_abbruch_hub_belegt_rueckzug():
+    """12.12.2026 live: Einzug bricht mit 0x0c ab, Faden steckt zwischen Box
+    und Kopf (Kopfsensor leer, Hub belegt), Nutzer bricht ab. Vorher: „NICHT
+    entladen: kein Filament“, Faden blieb im Schlauch. Jetzt: CANCEL zieht
+    ohne Schnitt in die Box zurück; danach ist alles zurückgesetzt."""
+    bus, printer, mod = _hull_abort_leer()
+    assert mod.get_status()["chain_error_step"] == "EXTRUDE"
+    assert bus.hub_mask != 0 and mod._head_filament() is False, \
+        (bus.hub_mask, mod._head_filament())
+    n, nb = len(printer.gcode.scripts), len(bus.calls)
+    inf, rinf, err = _cancel_print(printer, mod)
+    sc = printer.gcode.scripts[n:]
+    assert err, "chain_error bleibt bis nach CANCEL_PRINT_BASE"
+    assert not any("NICHT entladen" in m for m in printer.gcode.raw[-3:]), \
+        printer.gcode.raw[-3:]
+    assert any("zwischen Box und Kopf" in m for m in inf), inf
+    assert "KTWO_BOX_RETRUDE" in sc and "KTWO_BOX_CUT" not in sc, sc
+    assert not [l for l in sc if l.startswith("G0 X-7.8")], "kein Schnitt"
+    assert [c for c in bus.calls[nb:] if c[1] == 0x11], "Box-Rückzug 0x11"
+    assert bus.hub_mask == 0, "Hub nach dem Rückzug frei"
+    assert not [l for l in sc if l.startswith("PAUSE")], sc
+    st = mod.get_status()
+    assert st["chain_error"] == "" and not st["chain_active"], st
+    return "Kopf leer + Hub belegt -> Rückzug ohne Schnitt"
+
+
+def test_fail_ausserhalb_druck_heizung_zurueck():
+    """12.12.2026: Bricht eine CFS-Kette außerhalb eines Drucks ab (UNLOAD_CFS/
+    LOAD_CFS/T<n> von Hand), stand die Düse bisher dauerhaft auf Wechsel-
+    Temperatur (idle_timeout am Pi aus). Jetzt: Ziel vor dem Wechsel."""
+    bus, printer, mod = build_hull(allow_write="True")
+    mod.chain = mod._new_chain()
+    mod.chain.update({"active": True, "temp_changed": True,
+                      "orig_target": 0.0, "source": ""})
+    n = len(printer.gcode.scripts)
+    try:
+        mod._fail(FakeGcmd({}), "EXTRUDE", "Test 0x0c")
+    except Exception as exc:
+        msg = str(exc)
+    else:
+        raise AssertionError("_fail muss außerhalb des Drucks werfen")
+    assert "M104 S0" in printer.gcode.scripts[n:], printer.gcode.scripts[n:]
+    assert "Düse aus" in msg, msg
+    mod.chain = mod._new_chain()
+    mod.chain.update({"active": True, "temp_changed": True,
+                      "orig_target": 150.0, "source": ""})
+    n = len(printer.gcode.scripts)
+    try:
+        mod._fail(FakeGcmd({}), "EXTRUDE", "Test 0x0c")
+    except Exception as exc:
+        msg = str(exc)
+    assert "M104 S150" in printer.gcode.scripts[n:] and "150 °C" in msg, \
+        (printer.gcode.scripts[n:], msg)
+    return "M104 auf Ziel vor dem Wechsel"
+
+
+def test_makros_sperren_motoren_druck():
+    """12.12.2026 Makroprüfung: G28/SDCARD_PRINT_FILE/START_PRINT bei nicht
+    bereiten Motoren (key798) sperren; G29, PARK_AT_PURGE und
+    CALIBRATE_CUT_POS nicht während eines Drucks."""
+    try:
+        import jinja2
+    except ImportError:
+        return "SKIP (jinja2 fehlt)"
+    env, macros, kcfg, param = _render_env()
+    for fn in ("homing.cfg", "cutcal.cfg"):
+        macros.update(_macro_sources(os.path.join(_HERE, "config-pi", fn)))
+    km_bad = {"allow_write": True, "ready": False, "init_status": "key798",
+              "homing_active": False, "cut_cal": {"active": False}}
+    km_ok = dict(km_bad, ready=True, init_status="ready")
+
+    def pr(km, state="standby"):
+        p = _rprinter(param, kcfg, print_stats={"state": state},
+                      toolhead={"homed_axes": ""})
+        p["k2_motor"] = km
+        p["gcode_macro _PI_FREIGABE"] = {"allow_move": True,
+                                         "xy_stall_ok": True}
+        p["filament_switch_sensor filament_sensor"] = {
+            "enabled": True, "filament_detected": False}
+        p["configfile"]["settings"]["bed_mesh"] = {
+            "mesh_min": [5, 5], "mesh_max": [345, 345]}
+        p["configfile"]["settings"]["printer"] = {"max_accel": 20000}
+        p["heater_bed"] = {"target": 0, "temperature": 20}
+        return p
+
+    def raises(name, printer, txt, params=None):
+        try:
+            out, _m = _render(env, macros, name, printer, params)
+        except _RenderRaise as exc:
+            assert txt in str(exc), exc
+            return
+        raise AssertionError("%s hätte verweigern müssen: %s" % (name, out))
+    # [homing_override] ist kein gcode_macro -> gcode-Block selbst lesen
+    txt = open(os.path.join(_HERE, "config-pi", "homing.cfg"),
+               encoding="utf-8").read()
+    blk = txt[txt.index("\n[homing_override]\n"):]
+    blk = blk[blk.index("\ngcode:\n") + 7:]
+    zeilen = []
+    for ln in blk.splitlines()[1:]:
+        if ln.startswith("["):
+            break
+        zeilen.append(ln.strip())
+    macros["homing_override"] = ("\n".join(zeilen), {})
+    hk = ["homing_override"]
+    raises(hk[0], pr(km_bad), "G28 gesperrt: Motoren nicht bereit (Motor-Init key798)")
+    out, _m = _render(env, macros, hk[0], pr(km_ok))
+    assert "_PI_HOME_Y" in out, out
+    # Diagnosebetrieb ohne allow_write: die bisherige Sperre greift (nicht
+    # die neue Motor-Sperre)
+    raises(hk[0], pr(dict(km_bad, allow_write=False)), "allow_write=False")
+    raises("SDCARD_PRINT_FILE", pr(km_bad), "Druckstart verweigert")
+    out, _m = _render(env, macros, "SDCARD_PRINT_FILE", pr(km_ok))
+    assert out[-1].startswith("SDCARD_PRINT_FILE_BASE"), out
+    raises("START_PRINT", pr(km_bad), "START_PRINT verweigert")
+    out, _m = _render(env, macros, "G29", pr(km_ok))
+    assert out[0] == "_PI_KEIN_DRUCK WAS=G29", out
+    out, _m = _render(env, macros, "PARK_AT_PURGE", pr(km_ok))
+    assert out[0] == "_PI_KEIN_DRUCK WAS=PARK_AT_PURGE", out
+    raises("CALIBRATE_CUT_POS", pr(km_ok, "paused"), "nicht während eines Drucks")
+    raises("_PI_KEIN_DRUCK", pr(km_ok, "printing"), "G29: nicht während",
+           {"WAS": "G29"})
+    return "G28/Druckstart bei key798 gesperrt, Kalibrier-Makros nicht im Druck"
+
+
 TESTS = [
     ("kompletter Load-Ablauf (B)", test_load_ok),
     ("Fehlerabbruch 0x0c mit Meldung (A ~245 mm)",
@@ -7676,6 +7913,12 @@ TESTS = [
     ("N5: Preload-Freigabe nach Start/Wiederanmeldung (Schalter, 01.12.2026)",
      test_reconnect_preload),
     ("Makros T0-T15/M8200/RESUME (macros.cfg)", test_makros_cfg),
+    ("Makros UNLOAD_CFS (Hub-Fall) / LOAD_CFS", test_makros_unload_load_cfs),
+    ("Abbruch: Kopf leer + Hub belegt -> Rückzug", test_abbruch_hub_belegt_rueckzug),
+    ("Makros: Sperren Motoren nicht bereit / im Druck",
+     test_makros_sperren_motoren_druck),
+    ("Kettenabbruch ohne Druck: Heizung zurück",
+     test_fail_ausserhalb_druck_heizung_zurueck),
     ("Runout: Slot-Wahl-Regel + Optionen", test_runout_slotwahl),
     ("Runout: Nachladen T1A -> T1C + RESUME", test_runout_ablauf),
     ("Runout: Pausenpfade + Sperren", test_runout_pausenpfade),

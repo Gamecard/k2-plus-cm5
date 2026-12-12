@@ -184,4 +184,61 @@ import ast
 for f in ("k2_startwaechter.py", "test_k2_startwaechter.py"):
     ast.parse(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), f), encoding="utf-8").read(), feature_version=(3, 9))
 check("Python-3.9-Syntax", True)
+
+class Halt(BaseException):
+    pass   # nicht von lauf() abgefangen (dort except Exception)
+# 12.12.2026: Motoren key798, Zustandsabfrage scheitert jede zweite Runde
+# (Timeout bei beschäftigtem Klipper). Alte Fassung setzte die 30-s-Frist bei
+# jeder Ausnahme zurück. Erwartung: Neustart trotzdem bald nach der Frist.
+uhr.t = 1000.0
+class FakeMR4:
+    def __init__(self):
+        self.posts = []; self.meld = []; self.n = 0
+    def get(self, pfad):
+        if pfad.startswith("/printer/info"):
+            return {"state": "ready", "state_message": ""}
+        self.n += 1
+        if self.n > 1 and self.n % 2 == 0:
+            raise OSError("timed out")
+        return {"status": {"print_stats": {"state": "standby"}, "k2_box": {"ready": False},
+                           "k2_motor": {"ready": False, "init_status": "key798"}}}
+    def post(self, pfad):
+        self.posts.append(uhr.t)
+        raise Halt()
+    def meldung(self, text):
+        self.meld.append((uhr.t, text))
+mr4 = FakeMR4()
+def fake_sleep4(s_):
+    uhr.t += s_
+    if uhr.t > 1000.0 + 600:
+        raise Halt()
+w.time.sleep = fake_sleep4
+try:
+    w.lauf(mr4)
+except Halt:
+    pass
+check("Sim4: Neustart trotz fehlschlagender Abfragen", len(mr4.posts) == 1)
+check("Sim4: Neustart höchstens 2 Takte nach der Frist",
+      mr4.posts and mr4.posts[0] - 1000.0 <= w.EINSCHALT_WARTE_S + 2 * w.TAKT_S)
+
+# Fehlgeschlagener POST verbraucht keinen Versuch
+uhr.t = 1000.0
+class FakeMR5(FakeMR4):
+    def get(self, pfad):
+        if pfad.startswith("/printer/info"):
+            return {"state": "ready", "state_message": ""}
+        return {"status": {"print_stats": {"state": "standby"}, "k2_box": {"ready": False},
+                           "k2_motor": {"ready": False, "init_status": "key798"}}}
+    def post(self, pfad):
+        self.posts.append(uhr.t)
+        if len(self.posts) >= 5:
+            raise Halt()
+        raise OSError("POST fehlgeschlagen")
+mr5 = FakeMR5()
+try:
+    w.lauf(mr5)
+except Halt:
+    pass
+check("Sim5: fehlgeschlagene POSTs werden wiederholt (nicht nach 3 aufgegeben)", len(mr5.posts) == 5)
+check("Sim5: keine Meldung „weiterhin Problem“", not any("weiterhin Problem" in m for _t, m in mr5.meld))
 print("ERGEBNIS: ok (%d/%d ok)" % (ok, ok))

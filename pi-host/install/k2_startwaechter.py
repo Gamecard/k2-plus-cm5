@@ -190,9 +190,12 @@ def lauf(mr, einmal=False, trocken=False):
     langsam_zuletzt = None      # Zeit des letzten Versuchs im langsamen Takt
     langsam = False
     eingeschaltet = False       # nach einer Aus-Phase wieder verbunden
+    fehler_gemeldet = -1e9      # letzte WARNING zu einer fehlgeschlagenen Abfrage
     while True:
+        info_ok = False
         try:
             info = mr.get("/printer/info")
+            info_ok = True
             state, msg = info.get("state"), info.get("state_message", "")
             druck = box = motor = None
             if state == "ready":
@@ -277,20 +280,34 @@ def lauf(mr, einmal=False, trocken=False):
                 logging.error(text)
                 offen.append(text)
             if grund:
+                # erst senden, dann zählen: ein fehlgeschlagener POST
+                # (Ausnahme -> unten) verbraucht keinen der MAX_VERSUCHE
+                if not trocken:
+                    mr.post("/printer/firmware_restart")
                 versuche += 1
                 offen.append("Start-Wächter: automatischer FIRMWARE_RESTART %d von %d – Grund: %s."
                              % (versuche, MAX_VERSUCHE, grund))
                 logging.warning("FIRMWARE_RESTART (%d/%d): %s", versuche,
                                 MAX_VERSUCHE, grund)
-                if not trocken:
-                    mr.post("/printer/firmware_restart")
                 ready_seit = None
                 motor_gemeldet = False
                 warte_bereit(mr)
                 continue
         except Exception as exc:     # Moonraker/Klipper noch nicht da
-            logging.debug("Abfrage fehlgeschlagen: %s", exc)
-            ready_seit = None
+            # 12.12.2026: angekündigter Neustart „in 30 s“ kam erst nach
+            # ~9 min; Ursache nicht belegbar, weil hier nur DEBUG stand.
+            # Jetzt sichtbar (höchstens alle 5 min) und die Frist läuft nur
+            # neu an, wenn Klipper selbst nicht erreichbar war – eine
+            # fehlgeschlagene Zustandsabfrage bei „ready“ setzt sie nicht
+            # mehr zurück.
+            jetzt_f = time.monotonic()
+            if info_ok and jetzt_f - fehler_gemeldet >= 300:
+                fehler_gemeldet = jetzt_f
+                logging.warning("Abfrage fehlgeschlagen (Klipper ready): %r", exc)
+            else:
+                logging.debug("Abfrage fehlgeschlagen: %s", exc)
+            if not info_ok:
+                ready_seit = None
         jetzt = time.monotonic()
         if jetzt - spannung_zuletzt >= SPANNUNG_TAKT_S:
             spannung_zuletzt = jetzt

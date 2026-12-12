@@ -5794,16 +5794,25 @@ class PrinterK2Box:
                     self._pause_from_fail = False
             return None
         ch = self.chain
-        if ch.get("active") and ch.get("source") == EXTERN_CHAIN \
-                and ch.get("temp_changed"):
-            # Externe Spule außerhalb eines Drucks: Heizung aus wie Stock
-            # SET_COOL_TEMP (idle_timeout schaltet am Pi nie ab)
+        if ch.get("active") and ch.get("temp_changed"):
+            # Außerhalb eines Drucks: Heizung zurück wie Stock SET_COOL_TEMP
+            # (idle_timeout schaltet am Pi nie ab). Externe Spule: aus; CFS-
+            # Kette von Hand (UNLOAD_CFS/LOAD_CFS/T<n>, 12.12.2026): Ziel vor
+            # dem Wechsel (meist 0) – sonst stand die Düse nach einem Abbruch
+            # (z. B. EXTRUDE 0x0c) dauerhaft auf Wechsel-Temperatur.
+            ziel = 0.0
+            if ch.get("source") != EXTERN_CHAIN \
+                    and ch.get("orig_target") is not None:
+                ziel = float(ch["orig_target"])
             try:
-                self._script(["M104 S0"])
-                msg += " – Düse aus (M104 S0)"
+                self._script(["M104 S%s" % (_n(ziel),)])
+                msg += " – Düse %s (M104 S%s)" % (
+                    "aus" if ziel <= 0 else "zurück auf %s °C" % _n(ziel),
+                    _n(ziel))
             except Exception as exc:
-                msg += (" – Düse aus (M104 S0) FEHLGESCHLAGEN (%s), Düse von "
-                        "Hand ausschalten" % (self._exc_text(exc),))
+                msg += (" – Düse zurückstellen (M104 S%s) FEHLGESCHLAGEN (%s), "
+                        "Düse von Hand ausschalten"
+                        % (_n(ziel), self._exc_text(exc)))
         self._chain_cleanup(gcmd)
         if check:
             msg += " – " + check
@@ -6331,7 +6340,12 @@ class PrinterK2Box:
                 tag = self._cached_tag(letter)
                 key = tag[0] if tag else None
             self._go_extrude_pos(gcmd)
-            self._heat(gcmd, self._change_temp(gcmd, key, "Einzug %s" % tnn))
+            # nozzle=True (12.12.2026): der neue Faden schiebt das alte
+            # Material aus der Düse -> mindestens so heiß, wie es zuletzt
+            # gedruckt wurde (live: ASA 255 °C in der Düse, PLA-Einzug lief
+            # mit 220 °C). Das Spülen danach nimmt ohnehin max(alt, neu).
+            self._heat(gcmd, self._change_temp(gcmd, key, "Einzug %s" % tnn,
+                                               nozzle=True))
             grab = gcode_extruder_move(c["buffer_empty_len"],
                                        self._grab_velocity(key))
             if not c.get("allow_write"):
@@ -8250,11 +8264,22 @@ class PrinterK2Box:
                     "entladen" % (step or "(unbekannt)",
                                   "/".join(self._CANCEL_UNLOAD_OK)))
         head = self._head_filament()
+        if head is False and self._hub_belegt():
+            # 12.12.2026 live: Einzug 0x0c, Faden steckt zwischen Box und
+            # Kopf (Hub belegt, Kopf leer) -> nur Box-Rückzug (ohne Schnitt)
+            return None
         if head is not True:
             return ("Kopf-Filamentsensor meldet %s" % (
                 "kein Filament – nichts zu entladen" if head is False
                 else "keinen Zustand"))
         return None
+
+    def _hub_belegt(self):
+        """True = Hub-Sensor meldet einen Slot (live gelesen); Fehler -> False."""
+        try:
+            return bool(self._ensure_controller().hub_mask())
+        except Exception:
+            return False
 
     def _reset_print_state(self, gcmd, why):
         """Wechsel-Fehlerzustand eines beendeten Drucks löschen: chain_error,
@@ -8396,13 +8421,13 @@ class PrinterK2Box:
                     self._respond_error(
                         "%s: Druckabbruch mit offenem Wechsel-Fehler (%s) – "
                         "NICHT entladen: %s. Kopf/Filament nach dem Abbruch "
-                        "von Hand prüfen (z. B. KTWO_BOX_CUT + KTWO_BOX_UNLOAD "
-                        "SLOT=<Slot>)." % (tag, self.chain_error, why))
+                        "von Hand prüfen, danach UNLOAD_CFS." % (
+                            tag, self.chain_error, why))
                     return None
                 held = (self.chain_error, self._chain_error_step)
                 gcmd.respond_info(
                     "%s: Druckabbruch mit offenem Wechsel-Fehler (%s) – "
-                    "Kopfsensor meldet Filament, Fehler im Schritt %s -> "
+                    "Filament im Kopf bzw. am Hub, Fehler im Schritt %s -> "
                     "entladen wie Stock box_end" % (tag, self.chain_error,
                                                      held[1] or "?"))
                 self.chain_error = ""
@@ -8437,6 +8462,14 @@ class PrinterK2Box:
                     self._script(["KTWO_BOX_CUT", "KTWO_BOX_RETRUDE"])
                     gcmd.respond_info("%s: geschnitten und in die Box "
                                       "zurückgezogen (end_print_unload)" % tag)
+                elif head is False and self._hub_belegt():
+                    # Faden steckt nur zwischen Box und Kopf (z. B. Einzug
+                    # 0x0c abgebrochen): nichts geschmolzen -> ohne Schnitt
+                    # zurück in die Box (RETRUDE liest den Slot vom Hub)
+                    self._script(["KTWO_BOX_RETRUDE"])
+                    gcmd.respond_info("%s: Kopf leer, Filament steckte "
+                                      "zwischen Box und Kopf – in die Box "
+                                      "zurückgezogen (ohne Schnitt)" % tag)
                 elif head is False:
                     gcmd.respond_info("%s: Kopf-Filamentsensor leer – nichts "
                                       "zu entladen" % tag)
