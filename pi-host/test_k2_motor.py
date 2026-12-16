@@ -1325,8 +1325,10 @@ def test_huelle_upstream():
     obj = K.load_config(FakeKConfig(printer, _huelle_opts(), sections=("k2_485",)))
     assert sorted(printer.gcode.commands) == [
         "KTWO_MOTOR_CAL_BACKUP", "KTWO_MOTOR_CAL_CHECK", "KTWO_MOTOR_CAL_ENABLE",
-        "KTWO_MOTOR_CAL_RESTORE", "KTWO_MOTOR_CAL_RUN", "KTWO_MOTOR_CLEAR", "KTWO_MOTOR_CUT_CAL", "KTWO_MOTOR_HOMING", "KTWO_MOTOR_INIT",
-        "KTWO_MOTOR_PROTECTION", "KTWO_MOTOR_STALL_MODE", "KTWO_MOTOR_STATUS",
+        "KTWO_MOTOR_CAL_RESTORE", "KTWO_MOTOR_CAL_RUN", "KTWO_MOTOR_CLEAR",
+        "KTWO_MOTOR_CUT_CAL", "KTWO_MOTOR_HOMING", "KTWO_MOTOR_INIT",
+        "KTWO_MOTOR_PROMPT_END", "KTWO_MOTOR_PROTECTION",
+        "KTWO_MOTOR_STALL_MODE", "KTWO_MOTOR_STATUS",
         "KTWO_MOTOR_SYS_PARAM"], \
         sorted(printer.gcode.commands)
     assert all(upstream_gcode_name_ok(c) for c in printer.gcode.commands)
@@ -2560,8 +2562,15 @@ def test_stall_hilfe():
     assert sum("action:prompt_begin" in z for z in infos) == 1, infos
     assert any("Gespeichert: X key789 Schleppfehler" in z for z in infos), infos
     assert any("prompt_button Fehler löschen|KTWO_MOTOR_CLEAR|primary" in z for z in infos), infos
+    assert any("prompt_footer_button Schließen|KTWO_MOTOR_PROMPT_END|info" in z for z in infos), infos
+    assert not any("RESPOND" in z for z in infos), infos
     assert any("KTWO_MOTOR_CLEAR HOME=1" in z for z in infos), infos
     assert any("action:prompt_show" in z for z in infos), infos
+    # Schließen-Knopf muss als registrierter Befehl ohne [respond] funktionieren
+    g_close = FakeKGcmd()
+    printer.gcode.commands["KTWO_MOTOR_PROMPT_END"](g_close)
+    assert g_close.infos == ["action:prompt_end"], g_close.infos
+    assert obj.stall.offene_fehler() == {"x": [("key789", "Schleppfehler")]}
     _edge(printer, "x")
     assert sum("action:prompt_begin" in z for z in printer.gcode.infos) == 1, "Fenster doppelt"
     _no_clear(bus, fmcu)

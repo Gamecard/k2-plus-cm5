@@ -3600,7 +3600,7 @@ class K2StallMonitor(object):
             zeilen.append("action:prompt_button Fehler löschen und Referenzfahrt|"
                           "KTWO_MOTOR_CLEAR HOME=1|secondary")
         zeilen += ["action:prompt_footer_button Schließen|"
-                   "RESPOND TYPE=command MSG=action:prompt_end|info",
+                   "KTWO_MOTOR_PROMPT_END|info",
                    "action:prompt_show"]
         try:
             self.prompt(zeilen)
@@ -3886,6 +3886,8 @@ class PrinterK2Motor:
                                     desc="Schutzabfrage 0C [0b] an alle Motoren")
         self.gcode.register_command("KTWO_MOTOR_CLEAR", self.cmd_clear,
                                     desc="Motor-Fehler/Warncodes löschen 0C [05] (allow_write)")
+        self.gcode.register_command("KTWO_MOTOR_PROMPT_END", self.cmd_prompt_end,
+                                    desc="Motorfehler-Hinweisfenster schließen (ohne Löschen)")
         self.gcode.register_command("KTWO_MOTOR_HOMING", self.cmd_homing,
                                     desc="Stock-Folge vor/nach X/Y-Homing (PHASE=BEGIN|END)")
         # Schnittpositions-Kalibrierung (Stock MOTOR_CHECK_CUT_POS + Kp-Rahmen
@@ -4441,6 +4443,11 @@ class PrinterK2Motor:
             " – Referenzfahrt (G28)" if home else ""))
         if home:
             self.gcode.run_script_from_command("G28")
+
+    def cmd_prompt_end(self, gcmd):
+        """KTWO_MOTOR_PROMPT_END – schließt das Mainsail-Hinweisfenster ohne
+        [respond]-Sektion (kein Bus-Zugriff, Fehler bleiben gespeichert)."""
+        gcmd.respond_info("action:prompt_end")
 
     def cmd_homing(self, gcmd):
         """KTWO_MOTOR_HOMING PHASE=BEGIN|END – Stock-Folge rund um G28 X/Y."""
