@@ -524,11 +524,18 @@ Nachbau des Stock-Ablaufs. ENTWURF – am Gerät UNGETESTET.
 
   Bewusst nicht nachgebaut: volle Abschalt-Folge bei reinen Warnungen,
   `FORCE_MOVE stepper_y 0.01`, E-Auto-Retry/CFS-Event (hängt an `k2_box`).
-- **Kein automatisches Löschen:** `KTWO_MOTOR_CLEAR [MOTOR=all|x|y|z|z1|e|x,y…]`
+- **Kein automatisches Löschen:** `KTWO_MOTOR_CLEAR [MOTOR=all|x|y|z|z1|e|x,y…] [HOME=1]`
   = Stock `MOTOR_CLEAR_ERR_WARN_CODE NUM=n DATA=5` (`0C [05]`, live nie
   beantwortet), danach `0C [0b]` zur Kontrolle; bleiben Codes → G-Code-Fehler.
   Nur mit `allow_write: True` (kein Override). Nach einem Shutdown löscht der
-  Init (P6) beim Neustart ohnehin.
+  Init (P6) beim Neustart ohnehin. Das Mainsail-Hinweisfenster schließt über
+  `KTWO_MOTOR_PROMPT_END` (16.12.2026, ohne `[respond]`). **Hinweis Mode 1 vs.
+  Mode 2 (live 16.12.2026):** `0C [05]` löscht das Schutzregister (Mode 2);
+  stand X/Y nach einer Kollision oder einem abgebrochenen Homing stromlos
+  (`ENABLE=0`), bleibt das Echtzeit-Stall-Bit des FOC-Reglers (Mode 1 auf
+  `PB11/PB12`) eingefroren, bis der Stepper einmal kurz im Stillstand bestromt
+  wird (`SET_STEPPER_ENABLE STEPPER=stepper_x/y ENABLE=1`, `G4 P500` → fällt
+  dauerhaft auf `0`, siehe `config-pi/README.md` §7.6).
 - **Status** `printer.k2_motor.stall_monitor`: `mode, pins, edges, last_edge
   {motor, pin, state, eventtime, result}, codes{m: err_code, warning_code,
   errors, warnings | read_error}, last_action, ignored, busy, pending,
@@ -543,8 +550,9 @@ Nachbau des Stock-Ablaufs. ENTWURF – am Gerät UNGETESTET.
      provozieren → Meldung `key789`, danach `KTWO_MOTOR_CLEAR`.
   4. Erst dann `stall_monitor: act`, Neustart; Probedruck mit Hand am Not-Aus.
 
-**Tests:** `test_k2_motor.py` 30/30 (neu 6: Registrierung, Filter/Homing-
-Sperre/Cut-Cal, report, act, Reentrancy, KTWO_MOTOR_CLEAR). **Batch**
+**Tests:** `test_k2_motor.py` 47/47 (Registrierung, Filter/Homing-
+Sperre/Cut-Cal, report, act, Reentrancy, KTWO_MOTOR_CLEAR,
+KTWO_MOTOR_PROMPT_END, Kalibrier-Sperren, E-Strapping). **Batch**
 (Upstream-Klipper): Lauf F (buttons in der Auslieferung) und O
 (`stall_monitor: act`).
 

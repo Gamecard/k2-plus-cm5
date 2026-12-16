@@ -484,7 +484,7 @@ Dateien: `macros.cfg` (`T0`–`T15` → `_KTWO_TOOL_CHANGE T=n`, `M8200` P/C/R/L
 
 **Düsenreinigung `_PI_NOZZLE_CLEAN`** (Ersatz Stock `BOX_NOZZLE_CLEAN`):
 
-- Bahn = Stock-T0-Beispiel, alle Werte aus `[k2_box]`: Schacht `Y345 → X139 → Y378 → X133` (`KTWO_BOX_GO_EXTRUDE_POS`), Abstreifen (Blech, zwei Kreise am Silikon, 3× Schütteln; `KTWO_BOX_WIPE`), Schacht verlassen `X160 → Y345` (`KTWO_BOX_SAFE_POS`). Parameter `ONLY=GO`, `LEAVE=0`, `VIA=AUTO|BOX|GCODE`, `WHY=`.
+- Bahn = Stock-T0-Beispiel, alle Werte aus `[k2_box]`: Schacht `Y345 → X139 → Y378 → X133` (`KTWO_BOX_GO_EXTRUDE_POS`), Abstreifen (Blech, zwei Kreise am Silikon, 3× Schütteln; `KTWO_BOX_WIPE`), Schacht verlassen `X160 → Y345` (`KTWO_BOX_SAFE_POS`). Parameter `ONLY=GO`, `LEAVE=0`, `VIA=AUTO|BOX|GCODE`, `WHY=`. **Schutz vor den Ecken (17.10. / 16.12.2026):** Steht der Kopf links im Schneidbereich (`X < pre_cut_pos_x` 10), fährt die Schacht-Einfahrt zuerst nur X auf `10` (`M400`); steht er rechts von `safe_pos_x` (`X > 225`, z. B. nach `G28 X` bei `342,5` oder Druck am rechten Rand), fährt sie zuerst nur X auf `225`, bevor `G0 Y345` nach hinten fährt – hinten rechts (`X > 225, Y = 345`) blockiert sonst die Kopf-Kabelkette (live 16.12.2026: `X key789` → X-Versatz → `G0 Y378` neben dem Schacht in die Rückwand → `Y key789`).
 - Aufrufe: `homing.cfg` (vor dem ersten Z-Antasten, nur wenn Z noch nicht referenziert), `START_PRINT` und `G29` (vor dem maßgeblichen `G28 Z`, bei 140 °C), `START_PRINT`-Ende, `RESUME`.
 - Freigaben: `_PI_FREIGABE allow_move` UND `[k2_box] allow_move`, X/Y referenziert; sonst Meldung `… übersprungen: <Grund> – keine Bewegung.` und weiter (G28 tastet dann OHNE Reinigung an). Nie Fehler, nie Shutdown. Global abschaltbar: `_PI_PARAM nozzle_clean_enable: False`.
 - Ist Z referenziert und tiefer als 5 mm, zuerst `G1 Z5` (Bett runter). Kein Heizen, kein Extrudieren.
@@ -501,7 +501,7 @@ Dateien: `macros.cfg` (`T0`–`T15` → `_KTWO_TOOL_CHANGE T=n`, `M8200` P/C/R/L
 **Nach einem im Druck abgebrochenen CFS-Wechsel:**
 
 - PAUSE bekommt von k2_box das Rückfahrziel = **Druckposition vor dem Wechsel** (`PAUSE CFS_RETURN_X/Y/Z`) statt der Fehlerposition (Meldung „Fehlerposition … Rückfahrziel …“) und die Drucktemperatur vor dem Aufheizen (`PAUSE CFS_TEMP`) – RESUME heizt also auf die Drucktemperatur, nicht auf die Wechsel-Temperatur.
-- PAUSE verlässt den Schneidbereich (X < `pre_cut_pos_x` 10) zuerst NUR in X, den Schacht nach dem Z-Hub über X160 → Y345, dann Park.
+- PAUSE verlässt den Schneidbereich (X < `pre_cut_pos_x` 10) zuerst NUR in X, den Schacht nach dem Z-Hub über X160 → Y345, und parkt seit 16.12.2026 bei `X = safe_pos_x` (`225,0`), `Y = axis_maximum.y / 2` (`176,0`) statt rechts außen bei `X = 342,5`.
 - RESUME fährt zur Druckposition vor dem Wechsel (X/Y in Pausenhöhe, Z senkrecht) und setzt PAUSE_STATE dort neu (`_PI_RESUME_REBASE`) – der Druck läuft an der Stelle weiter, an der `T<n>` begann. Ohne Bewegungsfreigabe/Referenz, bei Ziel am Schneidhebel (X ≤ `check_cut_pos_x_max`) oder offenem Wechsel-Fehler wird RESUME **verweigert** (Druck bleibt pausiert, keine Bewegung).
 - **RESUME-Sperre bei leerem Kopf** (`KTWO_BOX_RESUME_CHECK`):
   - Filament erkannt → RESUME frei (ob es das Ziel-Filament ist, prüft der Pi nicht – im Zweifel vorher `T<n>`).
@@ -574,7 +574,7 @@ Weitere Befehle: `KTWO_BOX_AUTO_REFILL [ENABLE=0|1]` (Laufzeit, Start = `runout_
 
 1. Sperren beim Rendern (vor jeder Bewegung, kein Frame): `_PI_FREIGABE allow_move` (alle Achsen); für X/Y zusätzlich `[k2_motor] allow_write: True` und die Not-Sperre `xy_stall_ok` (Default True).
 2. `KTWO_MOTOR_HOMING PHASE=BEGIN` (Stall-Mode 1 an X/Y = Endstop-Signal auf PB11/PB12, Kp 300; Fehler → Rückbau, Abbruch ohne Bewegung).
-3. `G28 Y` (vorher ggf. freifahren), `G1 Y10`; `G28 X`, `G1 X-10` (Beschleunigung 100 mm/s² wie Stock).
+3. `G28 Y` (vorher ggf. freifahren; seit 16.12.2026 in `_PI_HOME_Y` eingerahmt von `KTWO_LIMITS_WIDE HOMING=1 REASON=G28_Y` und `KTWO_LIMITS_RESTORE`, damit `G28 Y` auch aus dem hinteren Abfallschacht `Y ≈ 378` die 384 mm bis `Y −6,2` in einem Zug erreicht), `G1 Y10`; `G28 X`, `G1 X-10` (Beschleunigung 100 mm/s² wie Stock).
 4. `FORCE_MOVE STEPPER=stepper_y DISTANCE=-3 VELOCITY=10` unter den Stock-Bedingungen – CoreXY: Düse physisch X −1,5 / Y +1,5 mm ohne Koordinatenänderung; die Stock-`position_endstop`-Werte (X 352.5 / Y −6.2) gelten MIT diesem Versatz.
 5. `KTWO_MOTOR_HOMING PHASE=END` (Mode 2, Schutzabfrage, Kp 100), ggf. Z wie bisher.
 
@@ -604,8 +604,9 @@ dann mit „Endstop stepper_y still triggered after retract“. Damit man das oh
   einmal, bis gelöscht ist.
 - Scheitert eine Referenzfahrt, solange X oder Y einen gespeicherten Fehler hat, nennt eine rote Zeile die Ursache und
   das Fenster erscheint erneut.
-- `KTWO_MOTOR_CLEAR` schließt das Fenster nach erfolgreichem Löschen. `HOME=1` wird während eines Drucks abgelehnt.
+- `KTWO_MOTOR_CLEAR` schließt das Fenster nach erfolgreichem Löschen; der „Schließen“-Knopf nutzt `KTWO_MOTOR_PROMPT_END` (seit 16.12.2026, funktioniert ohne `[respond]`-Sektion). `HOME=1` wird während eines Drucks abgelehnt.
 - Vorher nachsehen, ob der Kopf frei läuft; klemmt etwas, kommt der Fehler sofort wieder.
+- **Eingefrorenes Mode-1-Stall-Bit bei stromlosem Motor (Live-Befund 16.12.2026):** Die Motor-FW (`CH32V30x`) legt je nach `stall_mode` (`0x11`) zwei verschiedene Signale auf `PB11/PB12`: in **Mode 2** das Schutzregister (`0C [0b]`, gelöscht durch `0C [05]` / `KTWO_MOTOR_CLEAR` auch im stromlosen Zustand) und in **Mode 1** das Echtzeit-Stall-Bit des FOC-Reglers (`status bit 0`). Wurde X oder Y nach einer Kollision oder einem abgebrochenen Homing stromlos geschaltet (`ENABLE=0`, z. B. durch `M84`, `FIRMWARE_RESTART` oder den Homing-Abbruch selbst), steht die FOC-Regelschleife und das Mode-1-Stall-Bit bleibt trotz `0C [0b] = 8×00` auf `1` (`TRIGGERED`) eingefroren (live gemessen: `stepper_y = 0` in Mode 2, aber sofort `stepper_y = 1` nach `KTWO_MOTOR_STALL_MODE DATA=1` ohne jede Bewegung). Beim nächsten `G28` sieht Klipper beim Umschalten auf Mode 1 sofort „Endstop ausgelöst“, fährt 0 mm nach vorn und stattdessen `+10 mm` Retract nach hinten – steht der Kopf im Abfallschacht (`Y ≈ 378`), stößt der Retract gegen die Rückwand und bricht erneut mit `Endstop stepper_y still triggered after retract` ab (Schleife). **Abhilfe ohne Bewegung:** Motor im Stand kurz bestromen (`SET_STEPPER_ENABLE STEPPER=stepper_y ENABLE=1`, `G4 P500`, danach optional `M84`) – sobald die FOC-Schleife im Stillstand läuft, fällt das Mode-1-Stall-Bit sofort und dauerhaft auf `0` (`open`), danach läuft `G28` normal durch.
 
 ### 7.7 Dual-Z-Lichtschranken (`zalign.cfg`, A10)
 

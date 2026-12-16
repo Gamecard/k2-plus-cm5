@@ -43,14 +43,21 @@ setzt beim Homing `kin.limits[i] = rail.get_range()` (UP:kinematics/corexy.py
 - Beim Connect zieht es X min auf `[k2_box] cut_pos_x` nach (Stock-Semantik:
   nach `CALIBRATE_CUT_POS` + `SAVE_CONFIG` gilt der neue Wert). Status
   `axis_minimum.x` wird mitgezogen.
-- **Aufweiten** (`KTWO_LIMITS_WIDE [REASON=]`, Python `widen(owner)`) setzt
-  `rail.position_min/max` (X auf −10, Y auf 400). Für **gehomte** Achsen setzt
-  es zusätzlich `kin.limits` = `rail.get_range()`. Erlaubt nur, wenn X **und**
-  Y gehomt sind. Sonst gibt es einen Fehler, und es wird nichts geändert. Der
-  Stock-Nebeneffekt „ungehomte Achse gilt danach als gehomt“ ist bewusst
-  **nicht** nachgebaut. Rails und `kin.limits` bleiben immer gleich. Auch
-  `KTWO_MOTOR_CUT_CAL` (prüft gegen `rail.get_range()`) und ein G28 im weiten
-  Zustand sehen dasselbe Fenster.
+- **Aufweiten** (`KTWO_LIMITS_WIDE [HOMING=1] [REASON=]`, Python
+  `widen(owner, reason="", for_homing=False)`) setzt `rail.position_min/max`
+  (X auf −10, Y auf 400). Für **gehomte** Achsen setzt es zusätzlich
+  `kin.limits` = `rail.get_range()`. Ohne `HOMING=1` ist das nur erlaubt, wenn
+  X **und** Y gehomt sind (sonst Fehler, nichts geändert). Mit `HOMING=1`
+  (`_PI_HOME_Y` in `homing.cfg`, 16.12.2026) darf auch bei ungehomtem X/Y die
+  Rail für den Homing-Suchweg geweitet werden: Steht der Kopf beim Neustart
+  hinten im Abfallschacht (`Y ≈ 378`), reicht der enge Suchweg (`352 − (−6,2) =
+  358,2 mm`) nicht bis zum vorderen Anschlag (`384 mm` → vorher `No trigger on
+  stepper_y after full movement`). Der Stock-Nebeneffekt „ungehomte Achse gilt
+  danach als gehomt“ bleibt ausgeschlossen (`_apply` fasst ungehomte
+  `kin.limits` nicht an); direkt nach `G28 Y` setzt `KTWO_LIMITS_RESTORE` Rail
+  und gehomtes Y-Limit wieder auf `352,0`. Auch `KTWO_MOTOR_CUT_CAL` (prüft
+  gegen `rail.get_range()`) und ein G28 im weiten Zustand sehen dasselbe
+  Fenster.
 - **Halter:** Python-Aufrufer (`k2_box`) melden sich mit eigenem Namen an und
   ab. Eng wird es erst, wenn kein Halter mehr da ist. `KTWO_LIMITS_RESTORE`
   ist wie Stock-`RESTORE_LIMITS` **unbedingt**: alle Halter weg, Rails und
@@ -134,11 +141,13 @@ Stock-Vorbild).
 | `_PI_CLEAN_PATH` PART=GO / WIPE (macros.cfg, G-Code-Weg der Reinigung) | `KTWO_LIMITS_WIDE` vor der Einfahrt | `KTWO_LIMITS_RESTORE` am Ende des Teils; LEAVE führt ins Fenster |
 | `_PI_RESUME_RETURN` – Pausenposition im Schacht (Y > 352) | `KTWO_LIMITS_WIDE` nur in diesem Zweig | `KTWO_LIMITS_RESTORE` direkt danach |
 | `CALIBRATE_CUT_POS` (cutcal.cfg) | `KTWO_LIMITS_WIDE` vor `KTWO_MOTOR_CUT_CAL` (Anstöße bis −9,5) | `KTWO_LIMITS_RESTORE` nach `M400`; Fehler → automatisch |
+| `_PI_HOME_Y` (homing.cfg, 16.12.2026) | `KTWO_LIMITS_WIDE HOMING=1 REASON=G28_Y` vor `G28 Y` (Suchweg aus dem Schacht `Y 378 → −6,2` = 384 mm > 358,2 mm) | `KTWO_LIMITS_RESTORE` direkt nach `G28 Y` (vor `G1 Y10`); Fehler → automatisch |
 
 Ohne Aufweitung (geprüft):
-- **PAUSE:** verlässt Hebel und Schacht nur in Richtung Fenster und parkt bei
-  X342,5 Y176. Das entspricht Stock: `axis_maximum.y / 2` mit 352. Vorher war
-  es Y200.
+- **PAUSE:** verlässt Hebel und Schacht nur in Richtung Fenster und parkt seit
+  16.12.2026 bei `X225 Y176` (`safe_pos_x`, `axis_maximum.y / 2` mit 352;
+  vorher `X342,5 Y176`, was bei nachfolgendem `END_PRINT` in die hintere rechte
+  Kabelketten-Ecke führen konnte).
 - **Homing-Rückzüge:** X342,5 / Y3,8.
 - **START_PRINT, G29, END_PRINT:** Z ≤ 350 (`max_z_position`).
 - **E-, X- oder Z-Fahrten im Schacht nach dem Rücksetzen:** Upstream prüft nur
@@ -157,7 +166,7 @@ Ohne Aufweitung (geprüft):
 | `print_min_z` | 0.05 | 0…1 (G-Code-Z) |
 | `print_low_z_raise` | 2.0 | 0,2…20, mindestens `print_min_z` + 0,1 |
 
-G-Codes: `KTWO_LIMITS_WIDE [REASON=]`, `KTWO_LIMITS_RESTORE`, `KTWO_LIMITS_STATUS`.
+G-Codes: `KTWO_LIMITS_WIDE [HOMING=1] [REASON=]`, `KTWO_LIMITS_RESTORE`, `KTWO_LIMITS_STATUS`.
 Status `printer.k2_limits`: `wide`, `holders`, `x_min`/`x_max`/`y_min`/`y_max`
 (eng), `x_min_wide`, `y_max_wide`, `z_max`, `z_min_outside_print`, `z_rejects`,
 `print_low_z_guard`, `print_min_z`, `print_low_z_raise`, `low_z_raises`,
@@ -165,7 +174,7 @@ Status `printer.k2_limits`: `wide`, `holders`, `x_min`/`x_max`/`y_min`/`y_max`
 
 ## 6. Tests
 
-- `test_k2_limits.py` (103 Prüfungen):
+- `test_k2_limits.py` (176 Prüfungen):
   - Core (eng/weit, Halter, ungehomt, Homing im weiten Zustand, motor_off)
   - Upstream-`check_move`-Nachbau
   - `xy_points`

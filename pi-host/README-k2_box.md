@@ -391,7 +391,8 @@ Bedeutung des Schneidhebel-Sensors, ~~Material-Temperaturen (hier
 `max(Ziel, 220)`), Spül-Erhöhung auf Max-Temperatur/×1,2 entfällt,
 `box_wait_timeout` 200 s, Lüfter fan0/„Blasen“ beim Spülen nicht
 nachgebaut~~ (seit 17.10.2026 abends umgesetzt, §12), Verhalten bei
-Sensor-Timeout (0x04 IDLE), `safe_pos_x` 225 ungenutzt, Box 2–4, Z nach
+Sensor-Timeout (0x04 IDLE), ~~`safe_pos_x` 225 ungenutzt~~ (seit 16.12.2026
+für die Schacht-Anfahrt von rechts außen genutzt), Box 2–4, Z nach
 RESUME mitten im Wechsel. Bedienung: `config-pi/README.md`.
 
 ## 9. Auto-Nachladen bei Runout (A7, Ergänzung 17.10.2026)
@@ -1493,3 +1494,19 @@ geöffnet, restliche Wechsel-Schritte laufen leer, Fahrgrenzen … aufgeweitet�
 Y374/378 ohne Fehler, `M8200 O`: „T1B schon geladen … nichts zu tun“,
 Fahrgrenzen wieder eng, Kopfsensor wieder an → Druck lief auf dem Teil weiter,
 folgende Wechsel normal. Fix 4–5 danach offline (Tests), live noch offen.
+
+## Schacht-Anfahrt von rechts außen und PAUSE-Parkposition (16.12.2026)
+
+**Live-Vorfall 16.12.2026 (Doppel-Schleppfehler `X/Y key789` nach Pause + Abbruch):**
+
+1. `PAUSE` parkte den Kopf rechts außen bei `X = axis_maximum.x - 10 = 342,5`, `Y = 176,0`, `Z = 50,0` (Stock `PAUSE_EXTERNAL` fährt stattdessen `BOX_GO_TO_EXTRUDE_POS` und nutzt `x_park` gar nicht).
+2. Zwei Sekunden später folgte `CANCEL_PRINT` → `END_PRINT CANCEL=1` → `KTWO_BOX_END_PRINT CANCEL=1` → `_go_extrude_pos`.
+3. `_go_extrude_pos` fuhr `G0 Y345 F12000` **bei `X = 342,5`** geradeaus in die hintere rechte Ecke (`342,5 / 345`), in der die Kopf-Kabelkette bündelt → Blockade Motor X (`X key789` Schleppfehler, Schrittverlust nach rechts).
+4. Durch den X-Versatz lag das anschließende `G0 X139` rechts neben der Öffnung des Abfallschachts; `1,40 s` später prallte `G0 Y378` frontal gegen die Rückwand (`Y key789`) und der erste Filamentschnitt verfehlte links den Hebelanschlag (Box-Status `0x19`, erst der Nachschnitt traf).
+
+**Lösung (live bestätigt 16.12.2026, `test_k2_box.py` 98/98):**
+
+- **`gcode_leave_right_zone(c, pos)` in `k2_box.py`:** Steht der Kopf rechts von `safe_pos_x` (`225 mm`, Stock `box.cfg`), holt `_go_extrude_pos` zuerst **nur X** auf `225` (`G0 X225 F12000`), bevor `G0 Y345` nach hinten fährt – analog zu `gcode_leave_cut_zone` auf der linken Seite (`X < 10 → G0 X10`).
+- **Gleiche Vorfahrt in `macros.cfg`:** `_PI_CLEAN_PATH` (`PART=GO`) und `_PI_RESUME_RETURN` (Schacht-Zweig `py > safe_pos_y + 0,5`) holen bei `pos.x > safe_pos_x + 0,01` ebenfalls zuerst X auf `225`.
+- **`PAUSE`-Parkposition:** Parkt jetzt bei `X = safe_pos_x` (`225,0`), `Y = axis_maximum.y / 2` (`176,0`) statt `X = 342,5` – hält Abstand zur rechten Wand und liegt direkt auf der sicheren Schacht-Einfahrlinie.
+- **Live-Gegenprobe 16.12.2026:** Bei `G28` fährt `_PI_NOZZLE_CLEAN` unmittelbar nach `G28 X` (Kopf steht bei `X = 342,5`) in den Schacht – mit `G0 X225` vor `G0 Y345` ohne Anstoßen und mit `Schutz x/y/z/z1/e: ok (8x00)`.
