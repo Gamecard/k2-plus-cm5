@@ -1033,18 +1033,20 @@ def test_wechsel_bausteine():
     assert c2["tn_retrude"] == -12.0 and c2["cut_pos_x"] == -7.6, c2
     for bad in ({"cut_pos_x": "-4.0"}, {"cut_pos_x": "-10"},
                 {"tn_retrude": "10"}, {"cut_velocity": "0"},
-                {"change_z_hop": "8"}, {"allow_move": "vielleicht"}):
+                {"change_z_hop": "8"}, {"allow_move": "vielleicht"},
+                {"cut_push_rod": "-0.1"}, {"cut_push_rod": "10.1"}):
         try:
             K.parse_options(test_options(**bad))
         except ValueError:
             pass
         else:
             raise AssertionError("Option hätte abgelehnt werden müssen: %r" % bad)
-    # Schneidfahrt = T0-Beispiel Schritt 3-5 + CR_BOX_CUT (cut_pos_x -7.80)
+    # Schneidfahrt = Stock BoxAction.move_to_cut (ACCEL 3000 + push_rod +2,4 mm @ 0,3*v)
     assert K.gcode_cut(c, 20000) == [
-        "G90", "G0 X10 Y200 F12000", "SET_VELOCITY_LIMIT ACCEL=5000",
-        "G0 X-7.8 Y200 F30000", "G4 P100", "G0 X10 F12000",
-        "SET_VELOCITY_LIMIT ACCEL=20000", "M400"], K.gcode_cut(c, 20000)
+        "G90", "G0 X10 Y200 F12000", "SET_VELOCITY_LIMIT ACCEL=3000",
+        "G0 X-7.8 Y200 F30000", "G4 P100", "G0 X-5.4 Y200 F9000",
+        "G0 X10 F12000", "SET_VELOCITY_LIMIT ACCEL=20000", "M400"], \
+        K.gcode_cut(c, 20000)
     # Schacht (T0-Beispiel Schritt 6-6.3) / Verlassen (Schritt 11)
     assert K.gcode_go_extrude_pos(c) == [
         "G90", "G0 Y345 F12000", "G0 X139 F12000", "G0 Y378 F12000",
@@ -7891,6 +7893,176 @@ def test_makros_sperren_motoren_druck():
     return "G28/Druckstart bei key798 gesperrt, Kalibrier-Makros nicht im Druck"
 
 
+def test_cut_aus_schacht_und_push_rod():
+    """16.12.2026 live: Aus dem Abfallschacht (X133/Y378 bei END_PRINT +
+    0x19-Nachschnitt) schlug gcode_cut mit G0 X10 Y200 schräg gegen die linke
+    Schacht-Taschenwand / das Prallblech. Jetzt fährt gcode_cut aus Y > 345,5
+    zuerst X160 -> Y345 heraus (weitet k2_limits dafür automatisch auf) und
+    entlastet den Federhebel wie Stock move_to_cut mit ACCEL=3000 + push_rod."""
+    c = K.parse_options(test_options())
+    assert c["cut_accel"] == 3000.0 and c["cut_push_rod"] == 2.4, c
+    # Aus dem Schacht (Y378): erst X160 -> Y345, dann X10 Y200 -> Schnitt
+    aus_schacht = K.gcode_cut(c, 20000, pos=(133.0, 378.0, 10.0))
+    assert aus_schacht == [
+        "G90", "G0 X160 F12000", "G0 Y345 F12000",
+        "G0 X10 Y200 F12000", "SET_VELOCITY_LIMIT ACCEL=3000",
+        "G0 X-7.8 Y200 F30000", "G4 P100", "G0 X-5.4 Y200 F9000",
+        "G0 X10 F12000", "SET_VELOCITY_LIMIT ACCEL=20000", "M400"], aus_schacht
+    # Vor dem Schacht (Y345) oder auf dem Bett: keine Zusatzfahrt
+    for p in ((160.0, 345.0, 10.0), (160.0, 345.5, 10.0),
+              (175.0, 175.0, 10.0), None):
+        assert K.gcode_cut(c, 20000, pos=p)[:3] == [
+            "G90", "G0 X10 Y200 F12000", "SET_VELOCITY_LIMIT ACCEL=3000"], p
+    # cut_push_rod = 0 schaltet den Entlastungsschritt ab
+    c0 = K.parse_options(test_options(cut_push_rod="0"))
+    assert "G0 X-5.4 Y200 F9000" not in K.gcode_cut(c0, 20000)
+    # Hülle mit [k2_limits]: steht der Kopf bei (133, 378), weitet cmd_cut
+    # für die Ausfahrt (160, 378) auf und schließt danach wieder eng
+    printer, mod, lim, seen = _lim_hull()
+    printer.pos[:3] = [133.0, 378.0, 10.0]
+    printer._refresh()
+    mod.cmd_cut(FakeGcmd())
+    moves = [l for l, _w in seen]
+    assert moves[:3] == ["G0 X160 F12000", "G0 Y345 F12000",
+                         "G0 X10 Y200 F12000"], moves
+    assert seen[0] == ("G0 X160 F12000", True), seen
+    assert not lim.core.is_wide(), lim.core.holders
+    # Druckende + 0x19-Nachschnitt: vor JEDEM G0 X10 Y200 aus dem Schacht
+    # steht G0 X160 F12000 -> G0 Y345 F12000 (keine Schrägfahrt aus Y378!)
+    bus, printer, mod, ctl, _pieces = _ending_hull(hub=0x02,
+                                                   end_print_unload="True")
+    ctl.loaded_slot = "B"
+    bus.state, bus.print_frame_status = 2, 0x00
+    bus.pull_block = 1
+    mod.cmd_end_print(FakeGcmd({}))
+    sc = printer.gcode.scripts
+    cut_starts = [i for i, l in enumerate(sc) if l == "G0 X10 Y200 F12000"]
+    assert len(cut_starts) == 2, sc
+    for idx in cut_starts:
+        assert sc[idx - 2:idx] == ["G0 X160 F12000", "G0 Y345 F12000"], \
+            sc[max(0, idx - 4):idx + 3]
+    return "Ausfahrt X160->Y345 vor Schnitt aus Schacht (END_PRINT/Recut) + ACCEL 3000 + push_rod 2,4"
+
+
+def test_temp_flush_und_makro():
+    """16.12.2026: FLUSH_FILAMENT + KTWO_BOX_TEMP_FLUSH spülen über eine
+    Temperatur-Stufenreihe (abwärts, aufwärts, Einzeltemperatur) mit CFS
+    (inkl. Auto-Einzug SLOT=A..D und 0x04 PRINT-Nachförderung aus IDLE) und
+    mit externer Spule (0 Frames)."""
+    assert upstream_gcode_name_ok("KTWO_BOX_TEMP_FLUSH")
+    assert upstream_gcode_name_ok("FLUSH_FILAMENT")
+    # 1) Stufenberechnung
+    assert K.temp_flush_steps(260, 220, 20) == [260.0, 240.0, 220.0]
+    assert K.temp_flush_steps(260, 230, 20) == [260.0, 240.0, 230.0]
+    assert K.temp_flush_steps(200, 240, 20) == [200.0, 220.0, 240.0]
+    assert K.temp_flush_steps(260, 220, -20) == [260.0, 240.0, 220.0]
+    assert K.temp_flush_steps(235, 235, 20) == [235.0]
+    assert K.temp_flush_steps(235, 235, 0) == [235.0]
+    for bad in ((160, 220, 20), (260, 390, 20), (260, 220, 0),
+                (260, 220, 1)):
+        try:
+            K.temp_flush_steps(*bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("temp_flush_steps%r hätte werfen müssen"
+                                 % (bad,))
+    # 2) Hülle CFS: Slot C im Hub, Box steht nach Neustart in IDLE -> wird in
+    #    PRINT (0x04 [04 00]) geschaltet, 3 Stufen gespült, Silikon + Ausfahrt
+    bus, printer, mod = build_hull(allow_write="True")
+    bus.hub_mask, bus.head, bus.state = 0x04, True, 0
+    n0, s0 = len(bus.calls), len(printer.gcode.scripts)
+    g = FakeGcmd({"START_TEMP": "260", "END_TEMP": "220", "STEP": "20",
+                  "LENGTH": "60", "SPEED": "300"})
+    mod.cmd_temp_flush(g)
+    sc = printer.gcode.scripts[s0:]
+    assert (0x04, (0x04, 0x00)) in [(c[1], tuple(c[2]))
+                                    for c in bus.calls[n0:]], bus.calls[n0:]
+    assert [l for l in sc if l.startswith("M109 ")] == [
+        "M109 S260", "M109 S240", "M109 S220"], sc
+    assert sc.count("G1 E60 F300") == 3, sc
+    assert sc[-3:-1] == ["G0 X160 F12000", "G0 Y345 F12000"] \
+        or "G0 Y345 F12000" in sc[-5:], sc[-6:]
+    assert printer.sensor.enabled, "Kopfsensor nach Spülen wieder an"
+    assert mod.cut_needed == "dem Temperatur-Spülen"
+    assert mod.remain_material["tnn"] == "T1C" \
+        and mod.remain_material["temp"] == 220.0, mod.remain_material
+    assert any("3 Stufen (260 -> 240 -> 220 °C), zusammen 180 mm" in m
+               for m in g.infos), g.infos
+    # 3) Quelle EXTERN: 0 Bus-Frames, gleiche Stufenfolge
+    mod.source = K.SOURCE_EXTERN
+    mod.extern_material = {"type": "PLA", "color": "0FF0000",
+                           "name": "PLA", "temp": 220.0, "origin": "hand"}
+    nb, s1 = len(bus.calls), len(printer.gcode.scripts)
+    mod.cmd_temp_flush(FakeGcmd({"START_TEMP": "240", "END_TEMP": "220",
+                                 "STEP": "20", "LENGTH": "50"}))
+    assert len(bus.calls) == nb, "EXTERN darf keinen Box-Frame senden"
+    sc_ext = printer.gcode.scripts[s1:]
+    assert [l for l in sc_ext if l.startswith("M109 ")] == [
+        "M109 S240", "M109 S220"], sc_ext
+    assert sc_ext.count("G1 E50 F300") == 2
+    mod.source = "cfs"
+    # 4) Sperren (Druck aktiv, Kopf leer, Parameter ungültig)
+    bus.head = False
+    _raises(mod.cmd_temp_flush, {}, "kein Filament im Druckkopf")
+    bus.head = True
+    _raises(mod.cmd_temp_flush, {"LENGTH": "2"}, "LENGTH=2 außerhalb")
+    _raises(mod.cmd_temp_flush, {"SPEED": "2000"}, "SPEED=2000 außerhalb")
+    printer.set_printing(True)
+    _raises(mod.cmd_temp_flush, {}, "nicht während eines Drucks")
+    printer.set_printing(False)
+    # 5) Makro FLUSH_FILAMENT (Jinja2)
+    try:
+        env, macros, kcfg, param = _render_env()
+    except ImportError:
+        return "Stufen + Hülle CFS/EXTERN + Sperren ok (Jinja2 SKIP)"
+    assert "FLUSH_FILAMENT" in macros
+
+    def kb(**k):
+        d = {"source": "cfs", "ready": True, "change_enabled": True,
+             "allow_move": True, "chain_error": "", "state_name": "STATE_IDLE",
+             "head_filament": True, "loaded_slot": "C", "loaded_tnn": "T1C",
+             "hub_mask": 4, "box_addr": 1}
+        d.update(k)
+        return d
+
+    def pr(k2, homed="xyz", state="standby"):
+        return _rprinter(param, kcfg, k2_box=k2,
+                         toolhead={"homed_axes": homed},
+                         print_stats={"state": state},
+                         pause_resume={"is_paused": False})
+
+    # Standardaufruf bei geladenem Kopf
+    out, _m = _render(env, macros, "FLUSH_FILAMENT", pr(kb()))
+    assert "KTWO_BOX_TEMP_FLUSH START_TEMP=260.0 END_TEMP=220.0 STEP=20.0 LENGTH=60.0 SPEED=300.0" in out, out
+    assert "KTWO_BOX_PRE_OPT" not in " ".join(out) and "M104 S0" in out, out
+    # Kopf leer + SLOT=C -> zieht T1C bei max(START, END) = 265 °C ein, dann Stufen
+    out, _m = _render(env, macros, "FLUSH_FILAMENT",
+                      pr(kb(head_filament=False, loaded_slot=None,
+                            loaded_tnn="", hub_mask=0), homed="xy"),
+                      {"SLOT": "c", "START_TEMP": "265", "END_TEMP": "215"})
+    assert out[0] == "G28", out
+    assert "KTWO_BOX_PRE_OPT TNN=T1C SOURCE=T" in out \
+        and "KTWO_BOX_EXTRUDE TNN=T1C TEMP=265.0" in out \
+        and "KTWO_BOX_TEMP_FLUSH START_TEMP=265.0 END_TEMP=215.0 STEP=20.0 LENGTH=60.0 SPEED=300.0" in out, out
+    # UNLOAD=1 -> am Ende UNLOAD_CFS bzw. UNLOAD_FILAMENT
+    out_u, _m = _render(env, macros, "FLUSH_FILAMENT", pr(kb()),
+                        {"UNLOAD": "1"})
+    assert "UNLOAD_CFS" in out_u, out_u
+    out_ue, _m = _render(env, macros, "FLUSH_FILAMENT",
+                         pr(kb(source="extern")), {"UNLOAD": "1"})
+    assert "UNLOAD_FILAMENT TEMP=220.0" in out_ue, out_ue
+    # Kopf leer ohne SLOT -> klarer Fehler vor Bewegung
+    try:
+        _render(env, macros, "FLUSH_FILAMENT",
+                pr(kb(head_filament=False, loaded_tnn="")))
+    except _RenderRaise as exc:
+        assert "kein Filament im Druckkopf" in str(exc), exc
+    else:
+        raise AssertionError("Kopf leer ohne SLOT hätte verweigern müssen")
+    return "Stufen ab/auf/einzeln, CFS (0x04 PRINT) + EXTERN (0 Frames), Makro FLUSH_FILAMENT (SLOT/UNLOAD)"
+
+
 TESTS = [
     ("kompletter Load-Ablauf (B)", test_load_ok),
     ("Fehlerabbruch 0x0c mit Meldung (A ~245 mm)",
@@ -8038,6 +8210,10 @@ TESTS = [
      test_duesenmaterial_drucktemperatur),
     ("Auskunft für den Temperaturausgleich: Werkzeug + Materialname",
      test_auskunft_fuer_tempcomp),
+    ("Schacht-Ausfahrt vor Schnitt + Stock-Entlastung (16.12.2026)",
+     test_cut_aus_schacht_und_push_rod),
+    ("Temperatur-Stufen-Spülen FLUSH_FILAMENT + KTWO_BOX_TEMP_FLUSH (16.12.2026)",
+     test_temp_flush_und_makro),
     ("Python-3.9-Syntax", test_python39),
 ]
 

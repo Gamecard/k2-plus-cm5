@@ -84,10 +84,30 @@ Pi (dieses Modul):
    statt die Düse aufs Bett zu setzen. Ungehomtes Z: kein Eingriff
    (Upstream meldet bei Z-Fahrt selbst „Must home“; das Anheben würde eine
    XY-Fahrt vor G28 Z sonst zum Fehler machen).
+6. **Rand-/Startstreifen-Schutz im Druck** (``edge_purge_guard``, Default True;
+   Pi-Schutz 16.12.2026): Creality Print / OrcaSlicer druckt vor dem Bauteil
+   am linken/vorderen Rand ``X0 Y150 -> X0 Y0 E15 F6000 -> X150 Y0 E15 F6000``
+   auf ``Z0.2`` (24,1 mm³/s – über dem Doppelten der DXC2-Grenze 12 mm³/s;
+   außerdem schlägt das breitere DXC2-Kopfgehäuse in der vorderen linken Ecke
+   bei ``X=0, Y<35`` physisch gegen den vorderen linken Umlenkblock -> Knall /
+   ``Y key789``, während ``X>=6, Y>=6`` komplett frei ist) und schießt danach
+   mit ``G1 X0 Y245 F30000`` (500 mm/s) auf ``Z0.4`` an den linken Rand.
+   Solange ``print_stats.state == "printing"``, Z gehomt, Fahrgrenzen eng und
+   KEIN Druckobjekt aktiv ist (``exclude_object.current_object`` leer ->
+   0 Eingriff am Bauteil), werden Rand-Startstreifen im Band
+   ``0 <= X/Y <= edge_purge_trigger`` (4,0 mm, bis ``Z <= 5,0 mm``) um
+   ``edge_purge_margin`` (15,0 mm -> ``X/Y = 15..19 mm``, weit weg vom
+   DXC2-Eckanschlag und der vorderen linken Umlenkblock-Ecke) eingerückt,
+   G-Code-Z dort mindestens auf ``edge_purge_min_z`` (0,40 mm) gehalten, der
+   Volumenstrom bei Rand-Extrusion auf ``edge_purge_max_flow`` (6,0 mm³/s)
+   gedrosselt und eine tiefe Rand-Schnellfahrt (``Z < print_low_z_raise``,
+   ``v > 200 mm/s``) auf ``print_low_z_raise`` (2,0 mm) und
+   ``edge_travel_max_speed`` (200 mm/s) entschärft.
 
 Status ``printer.k2_limits``: wide, holders, x_min/x_max/y_min/y_max (eng),
 x_min_wide/y_max_wide, z_max, z_min_outside_print, print_low_z_guard,
-print_min_z, print_low_z_raise, low_z_raises, low_z_holding.
+print_min_z, print_low_z_raise, low_z_raises, low_z_holding,
+edge_purge_guard, edge_purge_adjusts.
 
 Konsole (23.10.2026, k2_konsole): Fehler beim Nachziehen der Status-
 anzeige axis_minimum (Connect) als ``// [k2_limits] …`` kurz nach „ready“.
@@ -116,6 +136,13 @@ STOCK_Z_MAX = round(STOCK_Z_MAX_CONFIG - STOCK_ZMAX_SAFE_DIFF + 0.0
 STOCK_Z_MIN_G1 = -2.0        # CR:gcode_move.py:305-308
 PRINT_MIN_Z = 0.05           # Pi: G-Code-Z unter dieser Schwelle im Druck
 PRINT_LOW_Z_RAISE = 2.0      # ... wird auf diese G-Code-Z angehoben
+EDGE_PURGE_MARGIN = 15.0     # Pi: Startstreifen X/Y <= 4 mm um +15 mm aus der linken vorderen Ecke rücken
+EDGE_PURGE_TRIGGER = 4.0     # ... Auslöseband am Rand (mm); Skirts/Brims > 4 mm bleiben unberührt
+EDGE_PURGE_MAX_Z = 5.0       # ... nur im bodennahen Startstreifen-Bereich (<= 5 mm, nicht auf Z50 beim Homing)
+EDGE_PURGE_MIN_Z = 0.40      # ... Mindest-G-Code-Z beim Startstreifen (E15 ohne Staudruck unter 0,4-mm-Düse)
+EDGE_PURGE_MAX_FLOW = 6.0    # ... sanfter Volumenstrom-Deckel beim Startstreifen (mm³/s, kein ASA-Rattern)
+EDGE_TRAVEL_MAX_SPEED = 200.0  # ... tiefe Rand-Leerfahrt max. mm/s (F12000)
+FILAMENT_AREA_175 = math.pi * (1.75 * 0.5) ** 2  # ~2,4053 mm²
 X_MIN_NARROW_MAX = 0.0       # Schneidhebel liegt bei negativem X
 EPS = 1e-6
 
@@ -294,8 +321,19 @@ class ZGuardTransform:
         o = self.owner
         raised = o.low_z_raise(newpos)
         if raised is not None:
-            self.next_transform.move(raised, speed)
+            cur = self.next_transform.get_position()
+            adj = o.edge_purge_adjust(cur, raised, speed)
+            if adj is not None:
+                self.next_transform.move(adj[0], adj[1])
+            else:
+                self.next_transform.move(raised, speed)
             return
+        if o.edge_purge_guard:
+            cur = self.next_transform.get_position()
+            adj = o.edge_purge_adjust(cur, newpos, speed)
+            if adj is not None:
+                self.next_transform.move(adj[0], adj[1])
+                return
         z = newpos[2]
         if o.z_guard and z < o.z_min_outside_print - EPS and o.z_guard_active():
             cur = self.next_transform.get_position()
@@ -340,6 +378,19 @@ class PrinterK2Limits:
                 "[k2_limits] print_low_z_raise %.3f muss mindestens 0,1 mm "
                 "über print_min_z %.3f liegen"
                 % (self.print_low_z_raise, self.print_min_z))
+        self.edge_purge_guard = config.getboolean("edge_purge_guard", True)
+        self.edge_purge_margin = config.getfloat(
+            "edge_purge_margin", EDGE_PURGE_MARGIN, minval=0.1, maxval=30.0)
+        self.edge_purge_trigger = config.getfloat(
+            "edge_purge_trigger", EDGE_PURGE_TRIGGER, minval=0.1, maxval=20.0)
+        self.edge_purge_min_z = config.getfloat(
+            "edge_purge_min_z", EDGE_PURGE_MIN_Z, minval=0.05, maxval=2.0)
+        self.edge_purge_max_flow = config.getfloat(
+            "edge_purge_max_flow", EDGE_PURGE_MAX_FLOW, minval=1.0,
+            maxval=50.0)
+        self.edge_travel_max_speed = config.getfloat(
+            "edge_travel_max_speed", EDGE_TRAVEL_MAX_SPEED, minval=20.0,
+            maxval=1000.0)
         # Enge Config-Werte prüfen (harte Obergrenzen = Stock-Fenster)
         sx = config.getsection("stepper_x")
         sy = config.getsection("stepper_y")
@@ -371,6 +422,9 @@ class PrinterK2Limits:
         self.low_z_holding = False   # Kopf steht gerade durch den Schutz höher
         self._low_z_key = None       # Druck, für den gemeldet wurde
         self._low_z_reported = False
+        self.edge_purge_adjusts = 0
+        self._edge_purge_key = None
+        self._edge_purge_reported = False
         self.auto_restores = 0
         self.x_min_source = "printer.cfg"
         printer.register_event_handler("klippy:connect", self._handle_connect)
@@ -435,7 +489,7 @@ class PrinterK2Limits:
             logging.info("k2_limits: X min %.3f aus %s (printer.cfg %.3f)",
                          x_lo, self.x_min_source, self.cfg_x[0])
         self.gcode_move = self.printer.lookup_object("gcode_move")
-        if self.z_guard or self.print_low_z_guard:
+        if self.z_guard or self.print_low_z_guard or self.edge_purge_guard:
             self.transform = ZGuardTransform(self, None)
             self.transform.next_transform = self.gcode_move.set_move_transform(
                 self.transform, force=True)
@@ -458,6 +512,10 @@ class PrinterK2Limits:
         kin = self.printer.lookup_object("toolhead").get_kinematics()
         return _homed(kin.limits[2])
 
+    def _xyz_homed(self):
+        kin = self.printer.lookup_object("toolhead").get_kinematics()
+        return all(_homed(kin.limits[a]) for a in (0, 1, 2))
+
     def _base_z(self):
         """G-Code->Toolhead-Versatz Z (SET_GCODE_OFFSET + G92), Upstream
         ``gcode_move.base_position``."""
@@ -466,6 +524,103 @@ class PrinterK2Limits:
             return float(gm.base_position[2])
         except Exception:
             return 0.0
+
+    def _base_pos(self):
+        gm = self.gcode_move
+        try:
+            bp = gm.base_position
+            return float(bp[0]), float(bp[1]), float(bp[2])
+        except Exception:
+            return 0.0, 0.0, 0.0
+
+    def _in_print_object(self):
+        """True, sobald exclude_object ein aktives Bauteil druckt."""
+        eo = self.printer.lookup_object("exclude_object", None)
+        if eo is None:
+            return False
+        if getattr(eo, "current_object", None):
+            return True
+        try:
+            return bool(eo.get_status(0.0).get("current_object"))
+        except Exception:
+            return False
+
+    def edge_purge_adjust(self, cur, newpos, speed):
+        """Rand-/Startstreifen-Schutz außerhalb von Druckobjekten:
+        liefert ``(adj_pos, adj_speed)`` oder ``None`` (kein Eingriff)."""
+        if not self.edge_purge_guard:
+            return None
+        state, start = self._print_state()
+        if state != "printing":
+            return None
+        if not self._xyz_homed():
+            return None
+        if self.core is not None and self.core.is_wide():
+            return None
+        if self._in_print_object():
+            return None
+        key = start if start is not None else "-"
+        if key != self._edge_purge_key:
+            self._edge_purge_key = key
+            self._edge_purge_reported = False
+        bx, by, bz = self._base_pos()
+        gx = newpos[0] - bx
+        gy = newpos[1] - by
+        gz = newpos[2] - bz
+        if gx < -0.5 or gy < -0.5 or gz > EDGE_PURGE_MAX_Z + EPS:
+            return None
+        trig = min(self.edge_purge_trigger, self.edge_purge_margin)
+        if not (gx <= trig + EPS or gy <= trig + EPS):
+            return None
+        de = (newpos[3] - cur[3]
+              if (len(newpos) > 3 and len(cur) > 3) else 0.0)
+        adj_pos = list(newpos)
+        adj_speed = float(speed)
+        changed = False
+        if gx <= trig + EPS and gx < self.edge_purge_margin - EPS:
+            adj_pos[0] = bx + self.edge_purge_margin + max(0.0, gx)
+            changed = True
+        if gy <= trig + EPS and gy < self.edge_purge_margin - EPS:
+            adj_pos[1] = by + self.edge_purge_margin + max(0.0, gy)
+            changed = True
+        dxy = math.hypot(adj_pos[0] - cur[0], adj_pos[1] - cur[1])
+        if de > EPS:
+            if gz <= 1.0 + EPS:
+                if gz < self.edge_purge_min_z - EPS:
+                    adj_pos[2] = bz + self.edge_purge_min_z
+                    changed = True
+                if dxy > 1.0 and adj_speed > EPS:
+                    e_per_mm = de / dxy
+                    flow = adj_speed * e_per_mm * FILAMENT_AREA_175
+                    if flow > self.edge_purge_max_flow + EPS:
+                        adj_speed = (self.edge_purge_max_flow
+                                     / (e_per_mm * FILAMENT_AREA_175))
+                        changed = True
+        else:
+            if gz < self.edge_purge_min_z - EPS:
+                adj_pos[2] = bz + self.edge_purge_min_z
+                changed = True
+            if (dxy > 1.0 and gz < self.print_low_z_raise - EPS
+                    and adj_speed > self.edge_travel_max_speed + EPS):
+                if adj_pos[2] < bz + self.print_low_z_raise:
+                    adj_pos[2] = bz + self.print_low_z_raise
+                adj_speed = self.edge_travel_max_speed
+                changed = True
+        if not changed:
+            return None
+        self.edge_purge_adjusts += 1
+        if not self._edge_purge_reported:
+            self._edge_purge_reported = True
+            msg = ("k2_limits: Startstreifen/Randfahrt eingerückt "
+                   "(X/Y>=%.1f mm, Z>=%.2f mm, Fluss<=%.1f mm³/s, "
+                   "Randfahrt<=%.0f mm/s)"
+                   % (self.edge_purge_margin, self.edge_purge_min_z,
+                      self.edge_purge_max_flow, self.edge_travel_max_speed))
+            try:
+                self.gcode.respond_info(msg)
+            except Exception:
+                logging.info(msg)
+        return adj_pos, adj_speed
 
     def low_z_raise(self, newpos):
         """Druck-Schutz: angehobene Kopie von ``newpos`` oder None (kein
@@ -631,7 +786,13 @@ class PrinterK2Limits:
                 "print_min_z": self.print_min_z,
                 "print_low_z_raise": self.print_low_z_raise,
                 "low_z_raises": self.low_z_raises,
-                "low_z_holding": self.low_z_holding}
+                "low_z_holding": self.low_z_holding,
+                "edge_purge_guard": self.edge_purge_guard,
+                "edge_purge_margin": self.edge_purge_margin,
+                "edge_purge_min_z": self.edge_purge_min_z,
+                "edge_purge_max_flow": self.edge_purge_max_flow,
+                "edge_travel_max_speed": self.edge_travel_max_speed,
+                "edge_purge_adjusts": self.edge_purge_adjusts}
 
 
 def load_config(config):

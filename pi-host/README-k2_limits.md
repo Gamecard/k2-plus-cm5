@@ -165,12 +165,19 @@ Ohne Aufweitung (geprüft):
 | `print_low_z_guard` | True | False = Druck-Schutz aus (Transform bleibt bei `z_guard`) |
 | `print_min_z` | 0.05 | 0…1 (G-Code-Z) |
 | `print_low_z_raise` | 2.0 | 0,2…20, mindestens `print_min_z` + 0,1 |
+| `edge_purge_guard` | True | Startstreifen-/Randfahrt-Schutz außerhalb von Druckobjekten (`exclude_object.current_object` leer) |
+| `edge_purge_margin` | 15.0 | 0,1…30 mm Einrückung links/vorn für Rand-Startstreifen im Band `0 <= X/Y <= edge_purge_trigger` (4,0 mm, bis `Z <= 5,0 mm` -> `15 + X/Y`; hält das breitere DXC2-Kopfgehäuse volle 15 mm vom vorderen linken Umlenkblock weg und lässt Skirts/Brims ab `> 4 mm` unberührt) |
+| `edge_purge_trigger` | 4.0 | 0,1…20 mm Randband, in dem Startstreifen erkannt und um `edge_purge_margin` eingerückt werden |
+| `edge_purge_min_z` | 0.40 | 0,05…2,0 mm Mindest-G-Code-Z beim Startstreifen (`E15` ohne Staudruck unter 0,4-mm-Düse) |
+| `edge_purge_max_flow` | 6.0 | 1…50 mm³/s sanfter Volumenstrom-Deckel für Rand-Purge-Linien (verhindert Extruder-Rattern bei ASA/ABS in der 90°-Ecke; bremst `E15 F6000` von 24,1 auf 6,0 mm³/s ≈ 22,5 mm/s) |
+| `edge_travel_max_speed` | 200.0 | 20…1000 mm/s Deckel + Z-Hub auf `print_low_z_raise` für tiefe Rand-Leerfahrten (`G1 X0 Y245 F30000` auf `Z0.4`) |
 
 G-Codes: `KTWO_LIMITS_WIDE [HOMING=1] [REASON=]`, `KTWO_LIMITS_RESTORE`, `KTWO_LIMITS_STATUS`.
 Status `printer.k2_limits`: `wide`, `holders`, `x_min`/`x_max`/`y_min`/`y_max`
 (eng), `x_min_wide`, `y_max_wide`, `z_max`, `z_min_outside_print`, `z_rejects`,
 `print_low_z_guard`, `print_min_z`, `print_low_z_raise`, `low_z_raises`,
-`low_z_holding`.
+`low_z_holding`, `edge_purge_guard`, `edge_purge_margin`, `edge_purge_min_z`,
+`edge_purge_max_flow`, `edge_travel_max_speed`, `edge_purge_adjusts`.
 
 ## 6. Tests
 

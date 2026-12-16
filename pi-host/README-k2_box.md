@@ -310,6 +310,7 @@ Lüfter, Rückfahrt.
 | `KTWO_BOX_BREAK_RETRUDE LENGTH=<mm>` | M8200 R E<x> (x≠0) | seit 22.10.2026 (§19): **kein** Box-Rückzug – Stock `break_box_extruder_retrude`: 0x04 [00 01] → 0x11 [m 00] → 0x04 [00 01], dann `G91` / `G1 E<x> F300` / `G90` / `M400`; Slot aus Hub-Sensor, Hub leer → nur Meldung; keine Fahrt, kein Heizen. Creality Print 7 schickt `M8200 R E-30` vor dem Schnitt |
 | `KTWO_BOX_EXTRUDE TNN=\|SLOT=` | M8200 L I | Hub frei/gleicher Slot prüfen, Kopf leer prüfen, M109, `do_extrude(sensor_fn, stage7_fn)`: m5 alle 2 s bis Kopfsensor (max 90 s), m6, Extruder `G1 E30 F360` (ohne M400), 2 s, m7 p3, PRINT |
 | `KTWO_BOX_FLUSH [TNN=] [LENGTH=] [VELOCITY=] [TEMP=\|BASE_TEMP=]` | M8200 F | seit 17.10. abends wie Stock (§12): Menge farbabhängig (unbekannt 90 + 70 mm), je 20 % v / 80 % 1,2·v, Blasen + Blech je Abschnitt, Silikon-Kreise nur am Ende |
+| `KTWO_BOX_TEMP_FLUSH [START_TEMP=] [END_TEMP=] [STEP=] [LENGTH=] [SPEED=]` | – (Mainsail `FLUSH_FILAMENT`) | manuelles Spülen im Abfallschacht über Temperatur-Stufen (Standard 260 → 240 → 220 °C, je 60 mm @ 300 mm/min); schaltet bei Quelle CFS und belegtem Hub die Box in `STATE_PRINT` (`0x04 [mask, 00]`), bei Quelle EXTERN 0 Bus-Frames |
 | `KTWO_BOX_WIPE`, `KTWO_BOX_WASTE` | T0-Bsp. 10.1–10.3, M8200 W | Abstreifen; WASTE = nur Hinweis (Stock-Kamera fehlt) |
 | `KTWO_BOX_END_OPT [RETURN=0\|1]` | M8200 O | Schacht verlassen, ggf. Rückfahrt XY + Z, Zieltemperatur zurück, Zustand/Kopfsensor zurück |
 | `KTWO_BOX_WAIT [TIMEOUT=]` | BOX_MODE_WAIT | 0x0a bis IDLE/PRINT, ERROR → Fehler |
@@ -1510,3 +1511,29 @@ folgende Wechsel normal. Fix 4–5 danach offline (Tests), live noch offen.
 - **Gleiche Vorfahrt in `macros.cfg`:** `_PI_CLEAN_PATH` (`PART=GO`) und `_PI_RESUME_RETURN` (Schacht-Zweig `py > safe_pos_y + 0,5`) holen bei `pos.x > safe_pos_x + 0,01` ebenfalls zuerst X auf `225`.
 - **`PAUSE`-Parkposition:** Parkt jetzt bei `X = safe_pos_x` (`225,0`), `Y = axis_maximum.y / 2` (`176,0`) statt `X = 342,5` – hält Abstand zur rechten Wand und liegt direkt auf der sicheren Schacht-Einfahrlinie.
 - **Live-Gegenprobe 16.12.2026:** Bei `G28` fährt `_PI_NOZZLE_CLEAN` unmittelbar nach `G28 X` (Kopf steht bei `X = 342,5`) in den Schacht – mit `G0 X225` vor `G0 Y345` ohne Anstoßen und mit `Schutz x/y/z/z1/e: ok (8x00)`.
+
+## Schacht-Ausfahrt vor Schnitt und Stock-Hebelentlastung (16.12.2026 abends)
+
+**Live-Vorfall 16.12.2026 (`Kurztest_Druckende_PLA.gcode`, `END_PRINT` + `0x19`-Nachschnitte):**
+
+1. Am Druckende (`cmd_end_print` → `END_HEAT`) sowie vor jedem `0x19`-Nachschnitt (`_retrude_recut`) steht der Kopf bei **`X = 133, Y = 378`** tief in der eingelassenen Tasche des Abfallschachts (`Y = 352..378`, `X ≈ 132..175`), direkt an der linken Taschenwand und am nach links gespannten Prallblech.
+2. `gcode_cut` fuhr bisher ohne Schacht-Ausfahrt direkt `G0 X10 Y200 F12000` **schräg nach links vorn** – wollte also noch innerhalb der Schacht-Tasche (`Y = 378..352`) bis auf `X = 115,7` durch die linke Seitenwand der Schacht-Tasche fahren. Der Kopf schlug seitlich gegen die linke Taschenwand (und das Prallblech schnalzte zurück), verlor 1–2 mm nach rechts, trennte vorne bei `X = -7,8` den Faden nicht ganz durch (`Box-Status 0x19`) und wiederholte denselben Schlag noch zweimal bei Nachschnitt 1 und 2.
+3. Disassembly von Crealitys `BoxAction.move_to_cut` (`box_wrapper.cpython-39.so`, `0x13cce8..0x13e968`) und `BoxCfg.__init__` (`0x1b7e00..0x1b8000`) bestätigt: Für `has_extrude_pos == 1` (K2 Plus) verlässt Creality zuerst den Schacht in Y und fährt erst außerhalb in X; beim Schnitt setzt Creality `SET_VELOCITY_LIMIT ACCEL=3000` (statt 5000) und entlastet den Federhebel nach `cut_pos_x` zuerst kontrolliert um `cut_push_rod = +2,4 mm` mit `0,3 * cut_velocity` (`F9000`).
+
+**Lösung (`test_k2_box.py` 99/99):**
+
+- **`gcode_leave_chute_zone(c, pos)` in `k2_box.py`:** Steht der Kopf im Abfallschacht (`pos.y > safe_pos_y + 0,5`, also `Y > 345,5`), fährt `gcode_cut` vor `G0 X10 Y200` zuerst `G0 X160 F12000` (Prallblech in die Schachtmitte entspannen; weitet über `(160, 378)` zugleich `[k2_limits]` für die Ausfahrt auf) und `G0 Y345 F12000` geradeaus aus der Schacht-Tasche heraus.
+- **Stock-Schnittparameter (`cut_accel: 3000`, `cut_push_rod: 2.4`):** Vor dem Schnittstoß `SET_VELOCITY_LIMIT ACCEL=3000`, nach `G4 P100` sanfte Federhebel-Entlastung `G0 X-5.4 Y200 F9000` (`cut_pos_x + 2,4`, `0,3 * 30000`), danach `G0 X10 F12000`.
+
+## Temperatur-Stufen-Spülen `FLUSH_FILAMENT` / `KTWO_BOX_TEMP_FLUSH` (16.12.2026)
+
+Zum gezielten Freispülen der Düse beim Wechsel von Hochtemperatur-Material (z. B. ASA/ABS/PC bei 260 °C) auf niedrigere Temperaturen (z. B. PLA bei 220 °C) – oder aufwärts bzw. auf einer Einzeltemperatur:
+
+- **Mainsail-Makro `FLUSH_FILAMENT` (`macros.cfg`):**
+  - Parameter: `START_TEMP=260`, `END_TEMP=220`, `STEP=20`, `LENGTH=60` (mm je Stufe), `SPEED=300` (mm/min), optional `SLOT=""` (`A..D` oder `T1A..T4D`, `BOX=1`), `UNLOAD=0`.
+  - Mit `SLOT=` (Quelle `CFS`): referenziert bei Bedarf `G28` / `G28 X Y` und zieht das gewünschte Fach vorher mit `max(START_TEMP, END_TEMP)` in den Druckkopf ein (`PRE_OPT` → `CUT` → `RETRUDE` → `EXTRUDE` → `END_OPT RETURN=0`), damit Hochtemperatur-Reste beim Einziehen nicht blockieren. Ohne `SLOT=` spült es mit dem bereits im Kopf geladenen Filament (CFS oder externe Spule) und referenziert bei Bedarf `G28 X Y`.
+  - Abschluss: Standard `UNLOAD=0` schaltet die Düse aus (`M104 S0`), lässt das Filament geladen und parkt bei `X160 Y345`; mit `UNLOAD=1` schneidet und entlädt es danach (`UNLOAD_CFS` bzw. `UNLOAD_FILAMENT`).
+- **Modulbefehl `KTWO_BOX_TEMP_FLUSH` (`k2_box.py`, `temp_flush_steps`):**
+  - Erzeugt absteigende, aufsteigende oder Einzel-Stufen (`START_TEMP == END_TEMP`, max. 20 Stufen, Grenzen aus `min_extrude_temp` und `max_temp`/`[k2_safety]`).
+  - Schaltet bei Quelle `CFS` und belegtem Hub eine nach Neustart in `STATE_IDLE` stehende Box automatisch mit `0x04 [mask, 00]` in `STATE_PRINT` (Puffer-Nachförderung); bei Quelle `EXTERN` werden **0** RS485-Frames gesendet.
+  - Fährt unter deaktiviertem Kopfsensor in den Abfallschacht (`X133 Y378`), hilft beim Abkühlen zwischen Stufen mit Bauteillüfter (`S180`), spült in `≤ 90`-mm-Hüben (`M106 P0 S50`), bläst 5 s ab, streift zwischen den Stufen am Blech und nach der letzten Stufe zusätzlich am Silikonstreifen ab (`X160 Y345`) und aktualisiert `remain_material` auf die Endtemperatur. Test: `test_temp_flush_und_makro` (`test_k2_box.py` 100/100).

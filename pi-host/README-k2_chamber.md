@@ -96,6 +96,7 @@ beim Start, dass der Lüfter-Abschnitt `heater: chamber_heater` hat und einen Ta
   `soft_start` …).
 - `KTWO_CHAMBER_RESET` – Sperre nach Prüfung des Lüfters aufheben.
 - `KTWO_CHAMBER_WAIT MINIMUM=<°C> [TIMEOUT=<s>]` – Warten auf die Kammertemperatur (von M191).
+- `KTWO_COOL_WAIT [BED_MAX=<°C>] [CHAMBER_MAX=<°C>] [STALL_TIME=120] [STALL_DROP=0.3] [TIMEOUT=<s>]` – Vor dem Druckstart (`_PI_START_ABKUEHLEN`, `macros.cfg`) bei abgeschalteten Heizungen (`M140 S0`, `M104 S0`, `chamber_heater=0`) und 100 % Lüftern auf Abkühlung von Bett und/oder Kammer warten (für alle Material-Übergänge von warm nach kühler; bricht über `k2_abbruch` sofort ab und fährt weiter, sobald an warmen Tagen das Umgebungstemperatur-Plateau erreicht ist).
 
 ## 5. Tests
 

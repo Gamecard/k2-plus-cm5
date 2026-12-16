@@ -755,6 +755,18 @@ def test_makros():
     r = _render(cp, "gcode_macro _PI_WIEDEREINSTIEG_BOX_START", {},
                 {"k2_box": {"change_enabled": True}})
     check("BOX_START wie START_PRINT", r == ["KTWO_BOX_PRINT_START"], r)
+    r_asa = _render(
+        cp, "gcode_macro _PI_WIEDEREINSTIEG_BOX_START", {},
+        {"k2_box": {"change_enabled": True},
+         "extruder": {"target": 255.0},
+         "heater_generic chamber_heater": {"target": 55.0},
+         "gcode_macro _PI_MESH_STATUS": {
+             "kammer_warten": 0, "hoch_duese_min": 250,
+             "hoch_kammer_min": 45, "hoch_luefter_max": 30}})
+    check("BOX_START ASA (M141 S55): wartet auf 45 °C + hoch_druck=1",
+          "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=hoch_druck VALUE=1" in r_asa
+          and "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=kammer_warten VALUE=55" in r_asa
+          and "_PI_KAMMER_WARTEN HOCH=1" in r_asa, r_asa)
     # homing_override: Antastpunkt aus k2_resume
     base = {"gcode_macro _PI_FREIGABE": {"allow_move": True},
             "toolhead": {"homed_axes": "xy"},

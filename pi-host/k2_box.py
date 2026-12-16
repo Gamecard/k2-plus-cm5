@@ -381,13 +381,19 @@ PRELOAD_OP_NAMES = {
 # 90" beim Einzug, stage7). Kleinbuchstaben, weil Klipper Optionsnamen
 # klein schreibt (Stock "Tn_retrude" -> "tn_retrude").
 CHANGE_DEFAULTS = {
-    # Schneiden (box.cfg + SAVE_CONFIG; T0-Beispiel Schritt 3-5)
+    # Schneiden (box.cfg + SAVE_CONFIG + Stock BoxAction.move_to_cut)
     "pre_cut_pos_x": 10.0,
     "pre_cut_pos_y": 200.0,
-    "cut_pos_x": -7.80,          # SAVE_CONFIG-Wert (kalibriert 16.10.2026)
+    "cut_pos_x": -7.80,          # SAVE_CONFIG-Wert (kalibriert 16.10./04.12.2026)
     "cut_pos_y": 200.0,
     "cut_velocity": 30000.0,     # mm/min
-    "cut_accel": 5000.0,         # T0-Beispiel SET_VELOCITY_LIMIT ACCEL=5000
+    # Stock BoxAction.move_to_cut @0x13e530: SET_VELOCITY_LIMIT ACCEL=3000
+    # vor dem Schnittstoß (~40 % weniger Aufprallenergie als 5000).
+    "cut_accel": 3000.0,
+    # Stock BoxCfg.__init__ @0x1b7eac + move_to_cut @0x13e738..0x13e850:
+    # Federhebel nach cut_pos_x zuerst kontrolliert um cut_push_rod (+2,4 mm)
+    # mit 0,3 * cut_velocity (F9000) bei cut_accel entlasten (0 = aus).
+    "cut_push_rod": 2.4,
     # ANNAHME: kurz am Anschlag verweilen. Batch-Lauf 16.10.2026: mit
     # Input-Shaper (mzv 42 Hz) kehrt der Kopf ohne Halt schon bei X -7,69
     # statt -7,80 um (dekodierte MCU-Schritte, Offline-Batch-Test).
@@ -644,22 +650,44 @@ def gcode_safe_pos(c):
             "G0 Y%s F%s" % (_n(c["safe_pos_y"]), f)]
 
 
-def gcode_cut(c, restore_accel=None):
-    """Schneidfahrt (T0-Beispiel Schritt 3–5 + CR_BOX_CUT):
-    Vor-Schneidposition X10 Y200 (F12000) → ACCEL 5000 → Hebel gegen den
-    Anschlag fahren bis cut_pos_x (SAVE_CONFIG -7.80) mit cut_velocity →
-    G4 cut_dwell (ANNAHME, s. CHANGE_DEFAULTS) → zurück auf pre_cut_pos_x →
-    Beschleunigung zurück → M400.
-    ANNAHME: Rückweg mit travel_velocity (Stock-Geschwindigkeit unbelegt)."""
+def gcode_leave_chute_zone(c, pos):
+    """Kopf im Abfallschacht (Y > safe_pos_y + 0.5, z. B. X133/Y378 nach
+    END_HEAT oder vor einem 0x19-Nachschnitt): erst wie gcode_safe_pos
+    (X -> clean_right_pos_x 160, dann geradeaus Y -> safe_pos_y 345) aus der
+    eingelassenen Schacht-Tasche herausfahren, bevor gcode_cut nach links vorn
+    (X10/Y200) zieht. Sonst schlägt der Kopf schräg nach links gegen die linke
+    Seitenwand der Schacht-Tasche / das Prallblech (16.12.2026 live bei
+    END_PRINT + Nachschnitten)."""
+    if pos is None or float(pos[1]) <= float(c["safe_pos_y"]) + 0.5:
+        return []
     f = _n(c["travel_velocity"])
-    lines = ["G90",
-             "G0 X%s Y%s F%s" % (_n(c["pre_cut_pos_x"]),
-                                 _n(c["pre_cut_pos_y"]), f),
-             "SET_VELOCITY_LIMIT ACCEL=%s" % _n(c["cut_accel"]),
-             "G0 X%s Y%s F%s" % (_n(c["cut_pos_x"]), _n(c["cut_pos_y"]),
-                                 _n(c["cut_velocity"]))]
+    return ["G0 X%s F%s" % (_n(c["clean_right_pos_x"]), f),
+            "G0 Y%s F%s" % (_n(c["safe_pos_y"]), f)]
+
+
+def gcode_cut(c, restore_accel=None, pos=None):
+    """Schneidfahrt (Stock BoxAction.move_to_cut @0x13d54c..0x13e968):
+    Steht der Kopf im Abfallschacht (Y > safe_pos_y + 0,5), erst X160 -> Y345
+    aus der Schacht-Tasche heraus; dann Vor-Schneidposition X10 Y200 (F12000)
+    -> ACCEL cut_accel (3000) -> Hebel bis cut_pos_x (-7.80) mit cut_velocity
+    -> G4 cut_dwell -> Federhebel kontrolliert um cut_push_rod (+2,4 mm) mit
+    0,3 * cut_velocity (F9000) entlasten -> zurück auf pre_cut_pos_x (F12000)
+    -> Beschleunigung zurück -> M400."""
+    f = _n(c["travel_velocity"])
+    lines = ["G90"] + gcode_leave_chute_zone(c, pos) + [
+        "G0 X%s Y%s F%s" % (_n(c["pre_cut_pos_x"]),
+                            _n(c["pre_cut_pos_y"]), f),
+        "SET_VELOCITY_LIMIT ACCEL=%s" % _n(c["cut_accel"]),
+        "G0 X%s Y%s F%s" % (_n(c["cut_pos_x"]), _n(c["cut_pos_y"]),
+                            _n(c["cut_velocity"]))]
     if c.get("cut_dwell", 0) > 0:
         lines.append("G4 P%s" % _n(float(c["cut_dwell"]) * 1000.0))
+    rod = float(c.get("cut_push_rod", 0) or 0)
+    if rod > 0:
+        lines.append("G0 X%s Y%s F%s" % (
+            _n(float(c["cut_pos_x"]) + rod),
+            _n(c["pre_cut_pos_y"]),
+            _n(float(c["cut_velocity"]) * 0.3)))
     lines.append("G0 X%s F%s" % (_n(c["pre_cut_pos_x"]), f))
     if restore_accel is not None:
         lines.append("SET_VELOCITY_LIMIT ACCEL=%s" % _n(restore_accel))
@@ -738,6 +766,44 @@ def gcode_flush_segment(length, velocity, factor=1.0):
             "G1 E%s F%s" % (_n(float(length) - first),
                             _n(float(velocity) * float(factor))),
             "G90"]
+
+
+TEMP_FLUSH_MAX_STEPS = 20
+
+
+def temp_flush_steps(start_temp, end_temp, step, min_temp=170.0,
+                     max_temp=350.0):
+    """Temperatur-Stufenliste von start_temp bis end_temp (auf- oder abwärts,
+    inklusive end_temp). ValueError bei ungültigen Grenzen."""
+    st = float(start_temp)
+    en = float(end_temp)
+    sp = abs(float(step))
+    lo = float(min_temp)
+    hi = float(max_temp)
+    for name, val in (("START_TEMP", st), ("END_TEMP", en)):
+        if not math.isfinite(val) or not (lo - 1e-6 <= val <= hi + 1e-6):
+            raise ValueError("%s=%s °C außerhalb %s..%s °C"
+                             % (name, _n(val), _n(lo), _n(hi)))
+    if abs(st - en) < 0.05:
+        return [round(st, 1)]
+    if not math.isfinite(sp) or sp < 1.0 - 1e-6:
+        raise ValueError("STEP=%s °C zu klein (mindestens 1 °C bei "
+                         "START_TEMP != END_TEMP)" % (_n(step),))
+    out = []
+    cur = st
+    down = st > en
+    while True:
+        out.append(round(cur, 1))
+        if len(out) > TEMP_FLUSH_MAX_STEPS:
+            raise ValueError("zu viele Temperatur-Stufen (> %d) – STEP "
+                             "vergrößern" % TEMP_FLUSH_MAX_STEPS)
+        if (down and cur <= en + 0.05) or (not down and cur >= en - 0.05):
+            break
+        nxt = (cur - sp) if down else (cur + sp)
+        if (down and nxt < en) or (not down and nxt > en):
+            nxt = en
+        cur = nxt
+    return out
 
 
 # ---------------------------------------------------------------------
@@ -2375,6 +2441,9 @@ def parse_options(opts):
                          "sein: %r" % (cfg["stub_clear_velocity"],))
     if cfg["cut_dwell"] > 2.0:
         raise ValueError("cut_dwell > 2 s unplausibel: %r" % (cfg["cut_dwell"],))
+    if not 0.0 <= cfg["cut_push_rod"] <= 10.0:
+        raise ValueError("cut_push_rod muss 0..10 mm sein (Stock 2.4): %r"
+                         % (cfg["cut_push_rod"],))
     for key in ("buffer_empty_len", "tn_extrude_temp", "change_z_hop", "cut_dwell",
                 "stage7_delay", "box_first_clean_length",
                 "box_need_clean_length", "wipe_circle_radius", "wipe_shakes"):
@@ -3682,6 +3751,9 @@ class PrinterK2Box:
                 ("KTWO_BOX_FLUSH", self.cmd_flush,
                  "Spülen + Abstreifen (= M8200 F) [TNN=] [TOOL=n] [LENGTH=] "
                  "[VELOCITY=] [TEMP=]"),
+                ("KTWO_BOX_TEMP_FLUSH", self.cmd_temp_flush,
+                 "Filament über Temperatur-Stufen im Abfallschacht spülen "
+                 "[START_TEMP=] [END_TEMP=] [STEP=] [LENGTH=] [SPEED=]"),
                 ("KTWO_BOX_WIPE", self.cmd_wipe,
                  "Düse am Schacht abstreifen (Stock-T0-Beispiel 10.1-10.3)"),
                 ("KTWO_BOX_WASTE", self.cmd_waste,
@@ -6055,7 +6127,8 @@ class PrinterK2Box:
         was_cut = self.head_cut
         self.head_cut = True
         try:
-            moved = self._move(gcmd, title, gcode_cut(c, old))
+            moved = self._move(gcmd, title,
+                               gcode_cut(c, old, pos=self._gcode_pos()))
             if moved:
                 self.cut_needed = ""    # nur bei echtem Schnitt (kein Plan)
             else:
@@ -6908,6 +6981,197 @@ class PrinterK2Box:
         gcmd.respond_info("[k2_box] FLUSH %s mm (%s) mit F%s ok%s" % (
             _n(sum(segs)), " + ".join(_n(x) for x in segs), _n(v),
             self._plan_note()))
+
+    def cmd_temp_flush(self, gcmd):
+        """KTWO_BOX_TEMP_FLUSH [START_TEMP=260] [END_TEMP=220] [STEP=20]
+        [LENGTH=60] [SPEED=300] – spült geladenes Filament (CFS oder externe
+        Spule) im Abfallschacht über eine Temperatur-Stufenreihe (ab- oder
+        aufwärts, je Stufe Abblasen + Blech-Abstreifen, am Ende Silikon-Kreise
+        + Ausfahrt auf safe_pos). Für das Makro FLUSH_FILAMENT (16.12.2026)."""
+        def _err(text):
+            msg = "[k2_box] TEMP_FLUSH: %s" % (text,)
+            if hasattr(gcmd, "error"):
+                raise gcmd.error(msg)
+            raise ValueError(msg)
+
+        if self._print_active():
+            _err("nicht während eines Drucks – nichts bewegt")
+        if self.chain.get("active"):
+            _err("Wechsel läuft (%s) – nichts bewegt"
+                 % (self.chain.get("tnn") or "offen",))
+        if self.chain_error:
+            _err("Wechsel-Fehler offen (%s) – erst KTWO_BOX_ERROR_CLEAR"
+                 % (self.chain_error,))
+        start_t = gcmd.get_float("START_TEMP", 260.0)
+        end_t = gcmd.get_float("END_TEMP", 220.0)
+        step_t = gcmd.get_float("STEP", 20.0)
+        length = gcmd.get_float("LENGTH", 60.0)
+        speed = gcmd.get_float("SPEED", 300.0)
+        if not (5.0 - 1e-6 <= length <= 500.0 + 1e-6):
+            _err("LENGTH=%s außerhalb 5..500 mm je Stufe" % (_n(length),))
+        if not (30.0 - 1e-6 <= speed <= 1200.0 + 1e-6):
+            _err("SPEED=%s außerhalb 30..1200 mm/min" % (_n(speed),))
+        lo, hi = self._extern_temp_limits()
+        try:
+            temps = temp_flush_steps(start_t, end_t, step_t, lo, hi)
+        except ValueError as exc:
+            _err(str(exc))
+        c = self.cfg
+        if c.get("allow_move"):
+            if self._head_filament() is False:
+                _err("kein Filament im Druckkopf erkannt (bei CFS: SLOT=A..D "
+                     "angeben oder erst LOAD_CFS; bei externer Spule: "
+                     "Filament bis zur LED am Kopf schieben) – nichts bewegt")
+            homed = str(self._obj_status("toolhead").get("homed_axes", ""))
+            if not ("x" in homed and "y" in homed):
+                _err("X/Y nicht referenziert (G28 X Y zuerst) – nichts bewegt")
+        letter, tnn = None, ""
+        if self.source != SOURCE_EXTERN and c.get("allow_write"):
+            try:
+                ctl = self._ensure_controller()
+                st = ctl.poll_status()
+                if st.get("state") == _BOX.BOX_STATE_ERROR:
+                    code = int(st.get("error_code")
+                               or st.get("frame_status") or 0)
+                    _err("CFS-Box meldet Fehler 0x%02x (%s) – erst "
+                         "KTWO_BOX_ERROR_CLEAR" % (code, status_name(code)))
+                hub = ctl.hub_mask()
+            except Exception as exc:
+                if isinstance(exc, ValueError) or (
+                        hasattr(gcmd, "error")
+                        and type(exc).__name__ == "CommandError"):
+                    raise
+                _err("CFS-Box nicht lesbar (%s) – nichts bewegt"
+                     % (self._exc_text(exc),))
+            if hub in SLOT_MASKS:
+                idx = SLOT_MASKS.index(hub)
+                letter = SLOT_LETTERS[idx]
+                ctl.loaded_slot = letter
+                tnn = self._box_tnn(letter)
+                # Steht die Box nach einem Neustart im IDLE, für die Dauer des
+                # Spülens in PRINT schalten, damit der Puffer nachfördert
+                if st.get("state") == BOX_STATE_IDLE:
+                    ctl.action.communication_set_box_mode_print(hub)
+            elif ctl.loaded_slot:
+                letter = ctl.loaded_slot
+                tnn = self._box_tnn(letter)
+
+        def _do():
+            segs = flush_segments(c, length)
+            n_st = len(temps)
+            self._go_extrude_pos(gcmd)
+            blow_fan = c.get("flush_blow_fan") if c.get("flush_blow") else ""
+            fan = self._pin(blow_fan) if blow_fan else None
+            fan_en = self._pin(blow_fan + "_en") if fan is not None else None
+            fan_start = float(c["flush_fan_start"])
+            if fan is not None and fan_start > 0:
+                self._move(gcmd, "Bauteillüfter Spülen",
+                           ["M106 P0 S%s" % _n(fan_start), "M400"],
+                           wrap=False)
+            old_accel = self._max_accel()
+            old_mcr = self._min_cruise_ratio()
+            arcs = self._lookup("gcode_arcs") is not None
+            legacy = c["flush_clean"] == "legacy"
+            ran = False
+            try:
+                for i, temp in enumerate(temps):
+                    last = (i == n_st - 1)
+                    gcmd.respond_info(
+                        "[k2_box] Temperatur-Spülen Stufe %d/%d: %s °C, "
+                        "%s mm mit F%s"
+                        % (i + 1, n_st, _n(temp), _n(length), _n(speed)))
+                    cur_t = self._extruder_temp()
+                    cool_boost = (fan is not None and cur_t is not None
+                                  and cur_t > temp + 3.0)
+                    if cool_boost:
+                        self._move(gcmd, "Kühlhilfe vor Stufe",
+                                   ["M106 P0 S180"], wrap=False)
+                    self._heat_wait(gcmd, temp)
+                    if cool_boost:
+                        self._move(gcmd, "Bauteillüfter Spülstufe",
+                                   ["M106 P0 S%s" % _n(fan_start)],
+                                   wrap=False)
+                    for seg in segs:
+                        ran |= bool(self._move(
+                            gcmd,
+                            "Temperatur-Spülen %d/%d (%s °C, %s mm)"
+                            % (i + 1, n_st, _n(temp), _n(seg)),
+                            gcode_extruder_move(seg, speed) + ["M400"]))
+                        if ran:
+                            self.cut_needed = "dem Temperatur-Spülen"
+                    if fan is not None:
+                        cur = self._pin(blow_fan) or fan
+                        sc = fan[1] or 255.0
+                        self._move(
+                            gcmd, "Blasen %d/%d" % (i + 1, n_st),
+                            gcode_blow(blow_fan, c["flush_blow_time"],
+                                       cur[0] * sc, sc), wrap=False)
+                    if legacy:
+                        self._move(gcmd, "Abstreifen %d/%d" % (i + 1, n_st),
+                                   gcode_wipe(c, old_accel))
+                        if last:
+                            self._move(gcmd, "Schacht verlassen",
+                                       gcode_safe_pos(c))
+                    else:
+                        off = (self._now() % float(c["flush_wipe_offset"])
+                               if (last and c["flush_wipe_offset"] > 0)
+                               else 0.0)
+                        self._move(
+                            gcmd, "Reinigung %d/%d" % (i + 1, n_st),
+                            gcode_nozzle_clean(c, last, off, old_accel,
+                                               old_mcr, arcs))
+            except Exception:
+                if c.get("allow_move") and old_accel is not None:
+                    try:
+                        self._script([_velocity_limit(old_accel, old_mcr)])
+                    except Exception as rexc:
+                        self._restore_warn(
+                            "Beschleunigung (SET_VELOCITY_LIMIT)", rexc)
+                raise
+            finally:
+                if fan is not None and c.get("allow_move"):
+                    lines = []
+                    if fan_en is not None:
+                        lines.append("SET_PIN PIN=%s VALUE=%s" % (
+                            blow_fan + "_en",
+                            _n(fan_en[0] * (fan_en[1] or 1.0))))
+                    lines.append("SET_PIN PIN=%s VALUE=%s" % (
+                        blow_fan, _n(fan[0] * (fan[1] or 255.0))))
+                    try:
+                        self._move(gcmd, "Bauteillüfter zurück", lines,
+                                   wrap=False)
+                    except Exception as rexc:
+                        self._restore_warn("Bauteillüfter", rexc)
+            if ran:
+                if self.source == SOURCE_EXTERN:
+                    em = self.extern_material or {}
+                    self.remain_material = {
+                        "type": em.get("type") or self.remain_material.get("type"),
+                        "color": em.get("color") or self.remain_material.get("color"),
+                        "tnn": "",
+                        "temp": float(temps[-1])}
+                else:
+                    tag = self._cached_tag(letter) if letter else None
+                    self.remain_material = {
+                        "type": (tag[0] if tag
+                                 else self.remain_material.get("type")),
+                        "color": (tag[1] if tag
+                                  else self.remain_material.get("color")),
+                        "tnn": tnn or self.remain_material.get("tnn") or "",
+                        "temp": float(temps[-1])}
+                self._persist_remain(gcmd)
+            total_mm = length * n_st
+            step_txt = " -> ".join(_n(x) for x in temps)
+            self.flush_last = ("TEMP_FLUSH %s: %s mm (%d×%s), F%s, %s °C" % (
+                tnn or ("extern" if self.source == SOURCE_EXTERN else "Kopf"),
+                _n(total_mm), n_st, _n(length), _n(speed), step_txt))
+            gcmd.respond_info(
+                "[k2_box] Temperatur-Spülen fertig: %d Stufe%s (%s °C), "
+                "zusammen %s mm%s"
+                % (n_st, "" if n_st == 1 else "n", step_txt, _n(total_mm),
+                   self._plan_note()))
+
+        self._with_head_sensor_off(_do)
 
     def cmd_wipe(self, gcmd):
         def body(gcmd):

@@ -89,6 +89,8 @@ class K2Chamber:
                                desc=self.cmd_RESET_help)
         gcode.register_command('KTWO_CHAMBER_WAIT', self.cmd_WAIT,
                                desc=self.cmd_WAIT_help)
+        gcode.register_command('KTWO_COOL_WAIT', self.cmd_COOL_WAIT,
+                               desc=self.cmd_COOL_WAIT_help)
 
     # ------------------------------------------------------------------
     # Verdrahtung
@@ -365,6 +367,91 @@ class K2Chamber:
                 gcmd.respond_raw(get_temp(eventtime))
             eventtime = reactor.pause(eventtime + 1.)
         raise gcmd.error("k2_chamber: Warten abgebrochen – Klipper im "
+                         "Shutdown")
+
+    cmd_COOL_WAIT_help = (
+        "Vor dem Druckstart auf Abkühlung von Bett und/oder Kammer warten "
+        "(Heizungen 0; bricht bei Sofort-Abbruch ab, erkennt Raumtemperatur)")
+
+    def cmd_COOL_WAIT(self, gcmd):
+        bed_max = gcmd.get_float('BED_MAX', 0., minval=0.)
+        cham_max = gcmd.get_float('CHAMBER_MAX', 0., minval=0.)
+        stall_time = gcmd.get_float('STALL_TIME', 120., minval=0.)
+        stall_drop = gcmd.get_float('STALL_DROP', 0.3, minval=0.)
+        timeout = gcmd.get_float('TIMEOUT', 0., minval=0.)
+        if bed_max <= 0. and cham_max <= 0.:
+            return
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
+        pheaters = self.printer.lookup_object('heaters')
+        bed = self.bed or getattr(pheaters, 'heaters', {}).get(self.bed_name)
+        if bed_max > 0. and bed is None:
+            raise gcmd.error("k2_chamber: Bett-Heizer '%s' nicht gefunden"
+                             % (self.bed_name,))
+        toolhead = self.printer.lookup_object('toolhead')
+        toolhead.get_last_move_time()
+        reactor = self.reactor
+        eventtime = start = reactor.monotonic()
+        history = []
+        bed_was_ok = (bed_max <= 0.)
+        cham_was_ok = (cham_max <= 0.)
+        while not self.printer.is_shutdown():
+            ab = self.printer.lookup_object('k2_abbruch', None)
+            if ab is not None:
+                ab.pruefen("Abkühlen vor Druckstart")
+            bed_temp = 0.
+            if bed_max > 0.:
+                bed_temp, _ = bed.get_temp(eventtime)
+            cham_temp = 0.
+            if cham_max > 0.:
+                cham_temp, _ = self.heater.get_temp(eventtime)
+            bed_ok = (bed_max <= 0.) or (bed_temp <= bed_max)
+            cham_ok = (cham_max <= 0.) or (cham_temp <= cham_max)
+            if bed_ok and cham_ok:
+                return
+            # Erreicht einer der beiden Kanäle sein Ziel zuerst (z. B. heißes
+            # Bett wärmte beim Abkühlen die Kammerluft noch mit), startet das
+            # Plateau-Fenster für den verbleibenden Kanal neu.
+            if (bed_ok and not bed_was_ok) or (cham_ok and not cham_was_ok):
+                history.clear()
+            bed_was_ok = bed_ok
+            cham_was_ok = cham_ok
+            history.append((eventtime, bed_temp, cham_temp))
+            if (stall_time > 0. and history
+                    and eventtime - history[0][0] >= stall_time):
+                t0, b0, c0 = history[0]
+                while (len(history) > 1
+                       and eventtime - history[1][0] >= stall_time):
+                    history.pop(0)
+                    t0, b0, c0 = history[0]
+                bed_cooling = (not bed_ok) and ((b0 - bed_temp) >= stall_drop)
+                cham_cooling = ((not cham_ok)
+                                and ((c0 - cham_temp) >= stall_drop))
+                if not bed_cooling and not cham_cooling:
+                    parts = []
+                    if not bed_ok:
+                        parts.append("Bett %.1f °C (Ziel <= %.1f °C)"
+                                     % (bed_temp, bed_max))
+                    if not cham_ok:
+                        parts.append("Kammer %.1f °C (Ziel <= %.1f °C)"
+                                     % (cham_temp, cham_max))
+                    gcmd.respond_info(
+                        "START_PRINT: Abkühlung hat Umgebungstemperatur-Grenze"
+                        " erreicht (%s sank in %.0f s um < %.1f °C) – starte "
+                        "weiter" % (", ".join(parts), eventtime - t0,
+                                    stall_drop))
+                    return
+            if timeout and eventtime - start >= timeout:
+                gcmd.respond_info(
+                    "START_PRINT: Abkühl-Zeitlimit %.0f s erreicht (Bett %.1f"
+                    " °C, Kammer %.1f °C) – starte weiter"
+                    % (timeout, bed_temp, cham_temp))
+                return
+            get_temp = getattr(pheaters, '_get_temp', None)
+            if get_temp is not None:
+                gcmd.respond_raw(get_temp(eventtime))
+            eventtime = reactor.pause(eventtime + 1.)
+        raise gcmd.error("k2_chamber: Abkühlen abgebrochen – Klipper im "
                          "Shutdown")
 
 

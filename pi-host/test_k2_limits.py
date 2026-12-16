@@ -412,6 +412,7 @@ class FakeToolhead:
         self.kin = kin
         self.pos = [200.0, 200.0, 5.0, 0.0]
         self.moves = []
+        self.speeds = []
 
     def get_kinematics(self):
         return self.kin
@@ -424,6 +425,7 @@ class FakeToolhead:
         if err:
             raise CmdError(err)
         self.moves.append(list(newpos))
+        self.speeds.append(float(speed))
         self.pos = list(newpos)
 
 
@@ -625,9 +627,14 @@ def test_modul():
         err = exc
     check("Z-Wächter: Z ungehomt -> nicht zuständig (Upstream: Must home)",
           err is not None and "Must home" in str(err), repr(err))
-    pr, mod = make({"z_guard": False, "print_low_z_guard": False})
-    check("z_guard + print_low_z_guard False -> kein Transform",
+    pr, mod = make({"z_guard": False, "print_low_z_guard": False,
+                    "edge_purge_guard": False})
+    check("alle Z-/Rand-Wächter False -> kein Transform",
           mod.transform is None and pr.gcode_move.transform is None)
+    pr, mod = make({"z_guard": False, "print_low_z_guard": False,
+                    "edge_purge_guard": True})
+    check("nur edge_purge_guard True -> Transform eingekettet",
+          mod.transform is not None and pr.gcode_move.transform is mod.transform)
     pr, mod = make({"z_guard": False})
     pr.toolhead.pos = [200.0, 200.0, 5.0, 0.0]
     mod.transform.move([200.0, 200.0, -3.0, 0.0], 10)
@@ -787,6 +794,111 @@ def test_druckschutz():
           st["print_min_z"] == 0.05 and st["print_low_z_raise"] == 2.0
           and st["print_low_z_guard"] is True
           and "im Druck G-Code-Z < 0.05 -> 2.00 (aktiv" in g.infos[0], g.infos)
+
+
+class FakeExcludeObject:
+    def __init__(self, cur=None):
+        self.current_object = cur
+
+    def get_status(self, eventtime=None):
+        return {"current_object": self.current_object}
+
+
+def test_randstreifen():
+    """Rand-/Startstreifen-Schutz (16.12.2026): Orca/CP7 Purge-Linie X0/Y0
+    (E15 F6000 = 24,1 mm³/s auf Z0.2) + G1 X0 Y245 F30000 auf Z0.4."""
+    pr, mod = make()
+    th = pr.toolhead
+    eo = FakeExcludeObject(None)
+    pr.objects["exclude_object"] = eo
+    _start(pr, 500.0)
+    th.pos = [160.0, 345.0, 3.0, 0.0]
+
+    def mv(x, y, z, e, f_mm_min):
+        gm = pr.gcode_move
+        np = [x + gm.base_position[0], y + gm.base_position[1],
+              z + gm.base_position[2], e]
+        before = list(np)
+        mod.transform.move(np, f_mm_min / 60.0)
+        assert np == before, "newpos darf nicht in-place verändert werden"
+
+    # Anfahrt auf Z=3: X0 wird auf X15.0 eingerückt (weit weg vom DXC2-Eckanschlag)
+    mv(160.0, 150.0, 3.0, 0.0, 12000.0)
+    mv(0.0, 150.0, 3.0, 0.0, 12000.0)
+    check("Randstreifen: Anfahrt X0 Y150 auf Z3 -> X15.0 eingerückt (200 mm/s)",
+          th.pos[:3] == [15.0, 150.0, 3.0] and th.speeds[-1] == 200.0
+          and mod.edge_purge_adjusts == 1, (th.pos, th.speeds[-1]))
+    # Absenken G1 Z0.2 am linken Rand -> hält auf X15.0, Z0.40
+    mv(0.0, 150.0, 0.2, 0.0, 600.0)
+    check("Randstreifen: G1 Z0.2 bei X0 Y150 -> X15.0, Z0.40 angehoben",
+          th.pos[:2] == [15.0, 150.0] and abs(th.pos[2] - 0.40) < 1e-9
+          and th.speeds[-1] == 10.0, th.pos)
+    # 1. Purge-Linie G1 X0 Y0 E15 F6000 -> (15,150)->(15,15) = 135 mm, 6,0 mm³/s, Z0.40
+    mv(0.0, 0.0, 0.2, 15.0, 6000.0)
+    want_v = 6.0 / ((15.0 / 135.0) * L.FILAMENT_AREA_175)
+    check("Randstreifen: X0 Y150->Y0 E15 F6000 -> X15 Y15 Z0.40 und ~22,5 mm/s (6 mm³/s)",
+          th.pos[:2] == [15.0, 15.0] and abs(th.pos[2] - 0.40) < 1e-9
+          and abs(th.speeds[-1] - want_v) < 1e-6,
+          (th.pos, th.speeds[-1], want_v))
+    # 2. Purge-Linie G1 X150 Y0 E15 F6000 -> (15,15)->(150,15) = 135 mm
+    mv(150.0, 0.0, 0.2, 30.0, 6000.0)
+    check("Randstreifen: X0->X150 Y0 E15 F6000 -> X150 Y15 Z0.40 und ~22,5 mm/s",
+          th.pos[:2] == [150.0, 15.0] and abs(th.pos[2] - 0.40) < 1e-9
+          and abs(th.speeds[-1] - want_v) < 1e-6,
+          (th.pos, th.speeds[-1]))
+    # Lift G1 Z1 + Spiral-Wipe Ende Z0.4 F10000 (166,7 mm/s <= 200) -> bleibt bei Y15.0
+    mv(150.0, 0.0, 1.0, 30.0, 600.0)
+    mv(150.0, 0.0, 0.4, 30.0, 10000.0)
+    check("Randstreifen: Spiral-Wipe Z0.4 F10000 bleibt auf Y15.0 (166,7 mm/s)",
+          th.pos[:2] == [150.0, 15.0] and abs(th.pos[2] - 0.40) < 1e-9
+          and abs(th.speeds[-1] - 10000.0 / 60.0) < 1e-6,
+          (th.pos, th.speeds[-1]))
+    # Schnelle Randfahrt G1 X0 Y245 F30000 auf Z0.4 -> X15.0, Z2.0 und 200 mm/s
+    mv(0.0, 245.0, 0.4, 30.0, 30000.0)
+    check("Randstreifen: G1 X0 Y245 F30000 auf Z0.4 -> X15.0, Z2.0 und 200 mm/s",
+          th.pos[:2] == [15.0, 245.0] and abs(th.pos[2] - 2.0) < 1e-9
+          and abs(th.speeds[-1] - 200.0) < 1e-6,
+          (th.pos, th.speeds[-1]))
+    # Genau eine Meldung je Druck für den Randstreifen
+    edge_msgs = [m for m in pr.gcode.infos if "Startstreifen/Randfahrt" in m]
+    check("Randstreifen: Meldung genau einmal im Druck",
+          len(edge_msgs) == 1, pr.gcode.infos)
+    # Sobald EXCLUDE_OBJECT_START aktiv ist: 0 Eingriff (auch direkt am Rand!)
+    eo.current_object = "Testring_Ladeteil.stl_id_0_copy_0"
+    n_adj = mod.edge_purge_adjusts
+    mv(1.0, 150.0, 0.2, 30.0, 12000.0)
+    mv(1.0, 1.0, 0.2, 45.0, 6000.0)
+    mv(0.5, 200.0, 0.4, 45.0, 30000.0)
+    check("Randstreifen: mit aktivem exclude_object 0 Eingriffe (X0.5/Z0.2/F30000 frei)",
+          mod.edge_purge_adjusts == n_adj and th.pos[0] == 0.5
+          and abs(th.pos[2] - 0.4) < 1e-9 and abs(th.speeds[-1] - 500.0) < 1e-6,
+          (mod.edge_purge_adjusts, n_adj, th.pos, th.speeds[-1]))
+    # Außerhalb Objekt, aber Skirt im Bettinneren (X=8, Y=8 > 6 mm): frei
+    eo.current_object = None
+    n_adj = mod.edge_purge_adjusts
+    mv(8.0, 8.0, 0.2, 46.0, 3600.0)
+    check("Randstreifen: Skirt ab X8/Y8 (> 6 mm) bleibt auf Z0.2 unberührt",
+          mod.edge_purge_adjusts == n_adj and th.pos[:2] == [8.0, 8.0]
+          and abs(th.pos[2] - 0.2) < 1e-9,
+          (th.pos, mod.edge_purge_adjusts))
+    # Negatives X (Schneidhebel X-7.8) und aufgeweitete Grenzen: unberührt
+    mv(10.0, 200.0, 0.3, 46.0, 12000.0)
+    mv(-7.8, 200.0, 0.3, 46.0, 30000.0)
+    check("Randstreifen: Schneidhebel X-7.8 unberührt",
+          mod.edge_purge_adjusts == n_adj and abs(th.speeds[-1] - 500.0) < 1e-6)
+    mod.widen("k2_box", "Test")
+    mv(0.0, 100.0, 0.2, 56.0, 6000.0)
+    mod.release("k2_box")
+    check("Randstreifen: bei aufgeweiteten Grenzen (k2_box) kein Eingriff",
+          mod.edge_purge_adjusts == n_adj and abs(th.pos[2] - 0.2) < 1e-9)
+    # Option edge_purge_guard=False schaltet komplett ab
+    pr2, mod2 = make({"edge_purge_guard": False})
+    _start(pr2, 600.0)
+    pr2.toolhead.pos = [0.0, 150.0, 0.2, 0.0]
+    mod2.transform.move([0.0, 0.0, 0.2, 15.0], 100.0)
+    check("Randstreifen: edge_purge_guard=False lässt Z0.2/100 mm/s unverändert",
+          pr2.toolhead.pos[2] == 0.2 and pr2.toolhead.speeds[-1] == 100.0
+          and mod2.edge_purge_adjusts == 0)
 
 
 def test_kette_tempcomp():
@@ -1147,6 +1259,80 @@ def test_makros():
           tf35 not in start_tf(260, 90, 50, 0.0, 50.0))
     check("START_PRINT Kammerheizung an ohne HOCH: Kühl-Ziel unberührt",
           tf35 not in start_tf(220, 60, 0, 0.0, 50.0))
+    ls_m141 = start_tf(260, 100, 0, 0.0, 55.0)
+    check("START_PRINT ASA mit M141 S55 (ohne M191): wartet auf 45 °C (HOCH=1)",
+          "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=kammer_warten VALUE=55" in ls_m141
+          and "_PI_KAMMER_WARTEN HOCH=1" in ls_m141
+          and "SET_GCODE_VARIABLE MACRO=_PI_MESH_STATUS VARIABLE=hoch_druck VALUE=1" in ls_m141,
+          ls_m141)
+
+    # Vor-Abkühlen vor G28 für ALLE Materialien (16.12.2026):
+    # START_PRINT übergibt BED_START und CHAMBER_ZIEL vor M140/M104/G28
+    check("START_PRINT PLA: _PI_START_ABKUEHLEN vor M140/M104/G28 mit BED=50 CHAMBER=35",
+          "_PI_START_ABKUEHLEN BED=50.0 CHAMBER=35.0 HEATER=0" in start_tf(220, 50, 0, 0.0, 0.0)
+          and start_tf(220, 50, 0, 0.0, 0.0).index("_PI_START_ABKUEHLEN BED=50.0 CHAMBER=35.0 HEATER=0")
+          < start_tf(220, 50, 0, 0.0, 0.0).index("M140 S50.0"))
+    check("START_PRINT PETG mit M141 S40: _PI_START_ABKUEHLEN mit BED=70 CHAMBER=40",
+          "_PI_START_ABKUEHLEN BED=70.0 CHAMBER=40.0 HEATER=0" in start_tf(245, 70, 0, 40.0, 0.0))
+    check("START_PRINT TPU mit M141 S30: _PI_START_ABKUEHLEN mit BED=35 CHAMBER=30",
+          "_PI_START_ABKUEHLEN BED=35.0 CHAMBER=30.0 HEATER=0" in start_tf(215, 35, 0, 30.0, 0.0))
+    check("START_PRINT ABS mit M191 S50: _PI_START_ABKUEHLEN mit BED=100 CHAMBER=50 HEATER=50",
+          "_PI_START_ABKUEHLEN BED=100.0 CHAMBER=50.0 HEATER=50" in start_tf(260, 90, 50, 0.0, 50.0))
+
+    def abkuehlen(bed_soll, cham_soll, bed_ist, cham_ist, heater_soll=0,
+                  z_pos=5.0, homed="xyz", with_kc=True):
+        pr = TB._rprinter(param, kcfg)
+        pr["heater_bed"] = {"temperature": bed_ist, "target": bed_ist}
+        pr["heater_generic chamber_heater"] = {"temperature": cham_ist, "target": float(heater_soll)}
+        pr["temperature_fan chamber_fan"] = {"temperature": cham_ist, "target": cham_soll if heater_soll <= 40 else 0.0}
+        pr["toolhead"]["homed_axes"] = homed
+        pr["toolhead"]["position"] = {"x": 175.0, "y": 175.0, "z": z_pos}
+        if with_kc:
+            pr["k2_chamber"] = {"fault": False}
+        return TB._render(env, macros, "_PI_START_ABKUEHLEN", pr,
+                          {"BED": str(bed_soll), "CHAMBER": str(cham_soll),
+                           "HEATER": str(heater_soll)})
+
+    # ASA (100/52 °C) -> PLA (50/35 °C): alle Heizungen 0, Z auf 100, Lüfter 100 %, danach Ziel 35
+    ls_c, ms_c = abkuehlen(50.0, 35.0, 100.0, 52.0, z_pos=5.0)
+    check("Abkühlen ASA->PLA: Heizungen 0, Bett auf Z100, alle Lüfter 100 %, KTWO_COOL_WAIT, danach Ziel 35",
+          "M140 S0" in ls_c and "M104 S0" in ls_c
+          and "SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET=0" in ls_c
+          and "G1 Z100 F1200" in ls_c
+          and "SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=10" in ls_c
+          and "M106 P2 S255" in ls_c and "M106 P0 S255 R1" in ls_c
+          and "KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5" in ls_c
+          and ls_c[-1] == "SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=35.0"
+          and ms_c, (ls_c, ms_c))
+    # ASA (100/52 °C) -> PETG (70/40 °C): kühlt auf 70.5 / 40.5, stellt Ziel 40 her
+    ls_petg, _ = abkuehlen(70.0, 40.0, 100.0, 52.0, homed="")
+    check("Abkühlen ASA->PETG (ungehomt): kein G1 Z100, kühlt auf 70.5/40.5, stellt Ziel 40 her",
+          "G1 Z100 F1200" not in ls_petg
+          and "KTWO_COOL_WAIT BED_MAX=70.5 CHAMBER_MAX=40.5" in ls_petg
+          and ls_petg[-1] == "SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=40.0",
+          ls_petg)
+    # PETG (70/38 °C) -> PLA (50/35 °C) und PLA (50/35 °C) -> TPU (35/30 °C)
+    check("Abkühlen PETG->PLA: KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5",
+          "KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5" in abkuehlen(50.0, 35.0, 70.0, 38.0)[0])
+    check("Abkühlen PLA->TPU: KTWO_COOL_WAIT BED_MAX=35.5 CHAMBER_MAX=30.5",
+          "KTWO_COOL_WAIT BED_MAX=35.5 CHAMBER_MAX=30.5" in abkuehlen(35.0, 30.0, 50.0, 35.0)[0])
+    # PC (110/60 °C) -> ABS (90/50 °C, HEATER=50): kühlt mit Heizungen 0 + R1, stellt danach Kammerheizung 50 her
+    ls_abs, _ = abkuehlen(90.0, 50.0, 110.0, 60.0, heater_soll=50)
+    check("Abkühlen PC->ABS (HEATER=50): kühlt auf 90.5/50.5 und stellt chamber_heater=50 wieder her",
+          "M140 S0" in ls_abs and "M104 S0" in ls_abs and "M106 P0 S255 R1" in ls_abs
+          and "KTWO_COOL_WAIT BED_MAX=90.5 CHAMBER_MAX=50.5" in ls_abs
+          and ls_abs[-1] == "SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET=50",
+          ls_abs)
+    # BED_TEMP=0 (unbeheiztes Bett) bei heißer Kammer: BED_MAX=0.0 (kühlt Bett nicht auf 0 °C)
+    ls_b0, _ = abkuehlen(0.0, 35.0, 60.0, 48.0)
+    check("Abkühlen mit BED_TEMP=0 bei warmer Kammer: BED_MAX=0.0, CHAMBER_MAX=35.5",
+          "KTWO_COOL_WAIT BED_MAX=0.0 CHAMBER_MAX=35.5" in ls_b0, ls_b0)
+    # Kaltstart, Aufwärts-Wechsel (PLA->ASA) und gleiches Material (50.8/36.0 -> 50/35): 0 Befehle
+    for desc, args in (("Kaltstart PLA", (50.0, 35.0, 22.0, 22.0)),
+                       ("Aufwärts PLA->ASA", (100.0, 55.0, 50.0, 35.0, 55)),
+                       ("Gleiches Material in Toleranz", (50.0, 35.0, 50.8, 36.2))):
+        ls_ok, ms_ok = abkuehlen(*args)
+        check("Kein unnötiges Abkühlen bei %s" % desc, not ls_ok and not ms_ok, (ls_ok, ms_ok))
 
     def ende(name, hd, kht):
         pr = TB._rprinter(param, kcfg)
@@ -1323,7 +1509,8 @@ def test_py39():
 
 def main():
     for fn in (test_core, test_xy_points, test_fahrwege, test_modul,
-               test_druckschutz, test_kette_tempcomp, test_makros, test_py39):
+               test_druckschutz, test_randstreifen, test_kette_tempcomp,
+               test_makros, test_py39):
         try:
             fn()
         except Exception as exc:

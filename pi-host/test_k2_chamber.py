@@ -665,6 +665,94 @@ def test_wait():
     check("4 m genutzt", m is not None)
 
 
+def test_cool_wait():
+    # 1) Abkühlen Bett 100 -> 50.5 und Kammer 52 -> 35.5 (alle Heizungen 0)
+    r = Rig()
+    r.build()
+    r.temp(r.bed, 100.)
+    r.temp(r.cham, 52.)
+    seq = iter([(80., 45.), (60., 38.), (50.2, 36.4), (49.8, 35.4)])
+
+    def on_pause(wt):
+        try:
+            bt, ct = next(seq)
+            r.temp(r.bed, bt, wt)
+            r.temp(r.cham, ct, wt)
+        except StopIteration:
+            pass
+    r.printer.reactor.on_pause = on_pause
+    r.printer.gcode.run("KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5")
+    check("4b KTWO_COOL_WAIT wartet bis Bett UND Kammer unter Ziel liegen",
+          r.bed.smoothed_temp <= 50.5 and r.cham.smoothed_temp <= 35.5,
+          (r.bed.smoothed_temp, r.cham.smoothed_temp))
+
+    # 2) Heißes Bett hält Kammer 20 s auf 38 °C, wird dann fertig -> Plateau-
+    #    Fenster der Kammer startet neu (bricht NICHT sofort bei t=10 s ab)
+    r2 = Rig()
+    r2.build()
+    r2.temp(r2.bed, 75.)
+    r2.temp(r2.cham, 38.)
+    t0 = r2.printer.reactor.t
+
+    def on_pause2(wt):
+        dt = wt - t0
+        # Bett fällt stetig und erreicht bei dt=12 s 50.0 °C; Kammer bleibt bis
+        # dt=12 s bei 38.0 °C (vom Bett gewärmt) und fällt danach auf 35.2 °C
+        bt = max(49.5, 75. - dt * 2.1)
+        ct = 38.0 if dt <= 12. else max(35.2, 38.0 - (dt - 12.) * 0.6)
+        r2.temp(r2.bed, bt, wt)
+        r2.temp(r2.cham, ct, wt)
+    r2.printer.reactor.on_pause = on_pause2
+    r2.printer.gcode.run(
+        "KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5 STALL_TIME=10")
+    check("4b Plateau-Fenster startet nach Bett-Erreichen neu -> wartet Kammer ab",
+          r2.cham.smoothed_temp <= 35.5 and not r2.printer.gcode.info,
+          (r2.cham.smoothed_temp, r2.printer.gcode.info))
+
+    # 3) Umgebungstemperatur-Plateau (Sommer: Raum 36.2 °C bei Ziel 35.5 °C)
+    r3 = Rig()
+    r3.build()
+    r3.temp(r3.bed, 48.0)
+    r3.temp(r3.cham, 36.2)
+    r3.printer.reactor.on_pause = lambda wt: (
+        r3.temp(r3.bed, 48.0, wt), r3.temp(r3.cham, 36.1, wt))
+    r3.printer.gcode.run(
+        "KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5 STALL_TIME=8 STALL_DROP=0.3")
+    check("4b Raumtemperatur-Plateau beendet Warten mit Meldung statt Endlosschleife",
+          any("Umgebungstemperatur-Grenze" in x for x in r3.printer.gcode.info),
+          r3.printer.gcode.info)
+
+    # 4) Sofort-Abbruch über k2_abbruch während KTWO_COOL_WAIT
+    r4 = Rig()
+    r4.build()
+    r4.temp(r4.bed, 90.)
+    r4.temp(r4.cham, 48.)
+
+    class FakeAbbruch:
+        def pruefen(self, wo):
+            raise ugcode.CommandError("Druck abgebrochen bei: " + wo)
+    r4.printer.objects["k2_abbruch"] = FakeAbbruch()
+    check("4b Sofort-Abbruch beendet KTWO_COOL_WAIT sofort",
+          raises(lambda: r4.printer.gcode.run(
+              "KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5"),
+              ugcode.CommandError, "Abkühlen vor Druckstart"))
+
+    # 5) bed_priority=False (self.bed beim Connect None) + Batch-Modus + Null-Aufruf
+    r5 = Rig("bed_priority: False")
+    r5.build()
+    r5.temp(r5.bed, 50.0)
+    r5.printer.gcode.run("KTWO_COOL_WAIT BED_MAX=50.5")
+    check("4b bed_priority=False findet heater_bed trotzdem", True)
+    r5.temp(r5.bed, 95.0)
+    r5.printer.get_start_args = lambda: {"debugoutput": "/tmp/x"}
+    r5.printer.gcode.run("KTWO_COOL_WAIT BED_MAX=50.5 CHAMBER_MAX=35.5")
+    check("4b Batch-Modus (debugoutput) kehrt sofort zurück",
+          r5.bed.smoothed_temp == 95.0)
+    r5.printer.get_start_args = lambda: {}
+    r5.printer.gcode.run("KTWO_COOL_WAIT")
+    check("4b ohne Ziele sofortige Rückkehr", True)
+
+
 # ---------------------------------------------------------------------------
 # 5. Config-Texte
 # ---------------------------------------------------------------------------
@@ -728,7 +816,7 @@ def test_syntax():
 def main():
     logging.disable(logging.CRITICAL)
     for fn in (test_config, test_power, test_fan_monitor, test_wait,
-               test_cfg_text, test_syntax):
+               test_cool_wait, test_cfg_text, test_syntax):
         print("== %s" % fn.__name__)
         fn()
     bad = [r for r in RESULTS if not r[1]]
