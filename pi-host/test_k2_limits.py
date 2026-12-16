@@ -135,6 +135,19 @@ def test_core():
         err = exc
     check("Core: nur X gehomt -> verweigert (Y nicht referenziert)",
           err is not None and "Y" in str(err) and not c.is_wide())
+    # G28 Y aus dem Abfallschacht (Y 378 -> -6,2 = 384 mm > 358,2 mm):
+    # for_homing=True weitet die Rail, lässt ungehomtes Y aber ungehomt
+    c.widen("gcode", "G28_Y", for_homing=True)
+    check("Core: for_homing=True ungehomt Y -> Rail Y bis 400, Y bleibt ungehomt",
+          c.is_wide() and kin.rails[1].position_max == 400.0
+          and kin.limits[1] == (1.0, -1.0)
+          and kin.rails[1].position_max - kin.rails[1].position_min > 384.0)
+    kin.set_position(None, "y")
+    c.restore_all("KTWO_LIMITS_RESTORE")
+    check("Core: nach G28 Y + RESTORE -> Y gehomt und eng (-6,2..352,0)",
+          not c.is_wide() and kin.rails[1].position_max == 352.0
+          and kin.limits[1] == (-6.2, 352.0))
+    kin.clear_homing_state("xy")
     kin.set_position(None, "xyz")
     check("Core: nach Homing eng (X ab -7,8, Y bis 352)",
           kin.limits[0] == (-7.8, 352.5) and kin.limits[1] == (-6.2, 352.0))
@@ -273,6 +286,9 @@ def test_fahrwege():
         "Schacht aus Schneidbereich": (["G90"] + KB.gcode_leave_cut_zone(
             c, [c["cut_pos_x"], 200, 5]) + KB.gcode_go_extrude_pos(c)[1:],
             (c["cut_pos_x"], 200)),
+        "Schacht von rechts außen": (["G90"] + KB.gcode_leave_right_zone(
+            c, [342.5, 176, 50]) + KB.gcode_go_extrude_pos(c)[1:],
+            (342.5, 176)),
         "Abstreifen (WIPE)": (KB.gcode_wipe(c, 20000), (c["extrude_pos_x"], c["extrude_pos_y"])),
         "Reinigung mit Kreis": (KB.gcode_nozzle_clean(c, True, 2.0, 20000),
                                 (c["extrude_pos_x"], c["extrude_pos_y"])),
@@ -299,9 +315,9 @@ def test_fahrwege():
           "des engen (Aufweitung nötig)",
           min(xs) >= -10.0 and min(xs) < c["cut_pos_x"]
           and abs(min(xs) - c["check_cut_pos_x_min"]) < 1e-6)
-    # PAUSE-Park: axis_maximum.x - 10 / axis_maximum.y / 2 (eng)
-    park = (352.5 - 10, 352.0 / 2)
-    check("PAUSE-Park X342,5 Y176 im engen Fenster (Stock: max_y 352 / 2)",
+    # PAUSE-Park: safe_pos_x (225) / axis_maximum.y / 2 (eng)
+    park = (c["safe_pos_x"], 352.0 / 2)
+    check("PAUSE-Park X225 Y176 (safe_pos_x) im engen Fenster",
           inside(park, narrow), park)
     # Homing-Rückzüge: X 352,5-10, Y -6,2+10
     check("Homing-Rückzüge X342,5 / Y3,8 im engen Fenster",
@@ -379,6 +395,10 @@ class FakeGcmd:
 
     def get(self, name, default=None):
         return self.params.get(name, default)
+
+    def get_int(self, name, default=None):
+        v = self.params.get(name, default)
+        return None if v is None else int(v)
 
     def respond_info(self, msg):
         self.infos.append(msg)
@@ -522,6 +542,16 @@ def test_modul():
         err = exc
     check("KTWO_LIMITS_WIDE ungehomt -> G-Code-Fehler, eng",
           err is not None and not mod.get_status()["wide"])
+    pr.gcode.cmds["KTWO_LIMITS_WIDE"](FakeGcmd({"HOMING": "1", "REASON": "G28_Y"}))
+    check("KTWO_LIMITS_WIDE HOMING=1 ungehomt -> Rail Y bis 400, kin.limits ungehomt",
+          mod.get_status()["wide"] and pr.kin.rails[1].position_max == 400.0
+          and pr.kin.limits[1] == (1.0, -1.0))
+    pr.kin.set_position(None, "y")
+    pr.gcode.cmds["KTWO_LIMITS_RESTORE"](FakeGcmd())
+    check("Nach G28 Y + KTWO_LIMITS_RESTORE -> Y eng (-6,2..352,0)",
+          not mod.get_status()["wide"] and pr.kin.rails[1].position_max == 352.0
+          and pr.kin.limits[1] == (-6.2, 352.0))
+    pr.kin.clear_homing_state("xyz")
     pr.kin.set_position(None, "xyz")
     pr.gcode.cmds["KTWO_LIMITS_WIDE"](FakeGcmd({"REASON": "Test"}))
     st = mod.get_status()
@@ -712,7 +742,7 @@ def test_druckschutz():
     _start(pr)
     _g1(pr, mod, 0.0)                    # angehoben, hält
     pr.ps.state = "paused"
-    _g1(pr, mod, 5.0, 342.5, 176.0)      # PAUSE-Park
+    _g1(pr, mod, 5.0, 225.0, 176.0)      # PAUSE-Park
     _g1(pr, mod, 0.0, 150.0, 150.0)      # _PI_RESUME_RETURN G1 Z{pause_z}
     check("Pause während Halten: Park Z5, RESUME-Rückfahrt Z0 -> Z2",
           th.pos[2] == 2.0, th.pos)
@@ -801,7 +831,8 @@ def _simulate(lines, kin, pos, core):
         w = ln.split()
         head = w[0].upper()
         if head == "KTWO_LIMITS_WIDE":
-            core.widen("gcode")
+            core.widen("gcode", for_homing=any(
+                t.upper() == "HOMING=1" for t in w[1:]))
             continue
         if head == "KTWO_LIMITS_RESTORE":
             core.restore_all()
@@ -916,8 +947,21 @@ def test_makros():
         c = core_for(k)
         c.restore_all()
         errs, end = _simulate(lines, k, start, c)
-        check("PAUSE ab %s ohne Aufweitung: 0 Fehler, Park X342,5 Y176" % (start[:2],),
-              not errs and end[:2] == [342.5, 176.0], (errs, end))
+        check("PAUSE ab %s ohne Aufweitung: 0 Fehler, Park X225 Y176" % (start[:2],),
+              not errs and end[:2] == [225.0, 176.0], (errs, end))
+
+    # _PI_HOME_Y (homing.cfg): Suchweg für G28 Y aus dem Schacht (Y378) weiten
+    homing = TB._macro_sources(os.path.join(_HERE, "config-pi", "homing.cfg"))
+    p = TB._rprinter(param, kcfg, print_stats={"state": "standby"},
+                     toolhead={"homed_axes": "x"})
+    p["k2_limits"] = dict(lim_st)
+    lines, _m = TB._render(env, homing, "_PI_HOME_Y", p)
+    i_hw = lines.index("KTWO_LIMITS_WIDE HOMING=1 REASON=G28_Y")
+    i_hy = lines.index("G28 Y")
+    i_hr = lines.index("KTWO_LIMITS_RESTORE")
+    i_ret = lines.index("G1 Y10 F3600")
+    check("_PI_HOME_Y: WIDE HOMING=1 -> G28 Y -> RESTORE -> G1 Y10",
+          i_hw < i_hy < i_hr < i_ret, lines)
 
     # CALIBRATE_CUT_POS (cutcal.cfg)
     cut = TB._macro_sources(os.path.join(_HERE, "config-pi", "cutcal.cfg"))

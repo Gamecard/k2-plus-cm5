@@ -1461,6 +1461,10 @@ def test_resume_ziel_nach_abbruch():
     assert K.gcode_leave_cut_zone(c, [9.98, 200.0, 5.0]) == ["G0 X10 F12000", "M400"]
     assert K.gcode_leave_cut_zone(c, [-7.8, 200.0, 5.0]) == ["G0 X10 F12000", "M400"]
     assert K.gcode_leave_cut_zone(c, None) == []
+    assert K.gcode_leave_right_zone(c, [225.0, 200.0, 5.0]) == []
+    assert K.gcode_leave_right_zone(c, [225.02, 200.0, 5.0]) == ["G0 X225 F12000"]
+    assert K.gcode_leave_right_zone(c, [342.5, 176.0, 50.0]) == ["G0 X225 F12000"]
+    assert K.gcode_leave_right_zone(c, None) == []
     # 2) T-Kette im Druck, Schnitt bricht AM ANSCHLAG ab (nach G0 X-7.8,
     #    vor dem Rückweg G0 X10) -> PAUSE mit Rückfahrziel Druckposition
     bus, printer, mod = _hull_t1b_ok()
@@ -1566,6 +1570,21 @@ def test_schacht_aus_schneidbereich_und_resume_fix():
     moves = [e[1] for e in bus.trace if e[0] == "gcode"
              and e[1].startswith(("G0", "G1"))]
     assert moves[0] == "G0 Y345 F12000", moves
+    # rechts von safe_pos_x (225, z. B. Druck am rechten Rand): erst X auf 225,
+    # damit G0 Y345 nicht hinten rechts in die Kabelketten-Ecke fährt
+    _set_pos(printer, 342.5, 176, 50)
+    bus.trace = []
+    mod.cmd_go_extrude_pos(FakeGcmd({}))
+    moves = [e[1] for e in bus.trace if e[0] == "gcode"
+             and e[1].startswith(("G0", "G1", "M400"))]
+    assert moves == ["G0 X225 F12000", "G0 Y345 F12000", "G0 X139 F12000",
+                     "G0 Y378 F12000", "G0 X133 F12000"], moves
+    _set_pos(printer, 225, 176, 50)
+    bus.trace = []
+    mod.cmd_go_extrude_pos(FakeGcmd({}))
+    moves = [e[1] for e in bus.trace if e[0] == "gcode"
+             and e[1].startswith(("G0", "G1"))]
+    assert moves[0] == "G0 Y345 F12000", moves
     # RESUME_FIX CLEAR=1 (aus PAUSE): verwirft die Z-Korrektur ohne Fahrt
     mod.pending_resume_z = 12.0
     n = len(printer.gcode.scripts)
@@ -1621,9 +1640,9 @@ def _rprinter(param, kcfg, **upd):
                    "change_enabled": True, "chain_active": False,
                    "chain_error": ""},
         "toolhead": {"homed_axes": "xyz", "max_accel": 20000.0,
-                     "position": {"x": 342.5, "y": 200.0, "z": 50.0},
+                     "position": {"x": 225.0, "y": 200.0, "z": 50.0},
                      "axis_maximum": {"x": 352.5, "y": 400.0}},
-        "gcode_move": {"gcode_position": {"x": 342.5, "y": 200.0, "z": 50.0,
+        "gcode_move": {"gcode_position": {"x": 225.0, "y": 200.0, "z": 50.0,
                                           "e": 0.0}},
         "pause_resume": {"is_paused": True},
         "print_stats": {"state": "printing"},
@@ -1709,7 +1728,7 @@ def test_makros_resume_schneidbereich():
     mv = [l for l in lines[i:] if l.startswith(("G1 ", "G90", "G91"))]
     assert mv[:3] == ["G90", "G1 X10.0 F12000.0", "G91"], mv   # erst nur X raus
     assert lines.index("G1 X10.0 F12000.0") < lines.index("G1 Z39.6 F600") \
-        < lines.index("G1 X342.5 Y200.0 F6000"), lines
+        < lines.index("G1 X225.0 Y200.0 F6000"), lines
     # --- PAUSE nach Abbruch IM SCHACHT: Z-Hub, X160, Y345, dann Park -------
     pr = _rprinter(param, kcfg, gcode_move=pos(133.0, 378.0, 10.4),
                    toolhead=tpos(133.0, 378.0, 10.4),
@@ -1717,7 +1736,7 @@ def test_makros_resume_schneidbereich():
     lines, _m = R("PAUSE", pr, cfs)
     mv = [l for l in lines if l.startswith("G1 ") and "E" not in l]
     assert mv == ["G1 Z39.6 F600", "G1 X160.0 F12000.0", "G1 Y345.0 F12000.0",
-                  "G1 X342.5 Y200.0 F6000"], mv
+                  "G1 X225.0 Y200.0 F6000"], mv
     # --- PREPARE: Rebase nach der Rückfahrt -------------------------------
     pr = _rprinter(param, kcfg)
     pr["gcode_macro _PI_PARAM"]["pause_rebase"] = True
@@ -1789,6 +1808,12 @@ def test_makros_resume_schneidbereich():
     norm = lambda l: [(w[0], float(w[1:])) if w[0] in "XYF" and len(w) > 1  # noqa: E731
                       else w for w in l.split()]
     assert [norm(l) for l in lines] == [norm(l) for l in exp], (lines, exp)
+    # --- _PI_CLEAN_PATH GO von rechts außen (X > safe_pos_x 225) -----------
+    pr = _rprinter(param, kcfg, gcode_move=pos(342.5, 176.0, 20.0))
+    lines, _m = R("_PI_CLEAN_PATH", pr, {"PART": "GO"})
+    exp_r = K.gcode_go_extrude_pos(c)
+    exp_r = exp_r[:1] + K.gcode_leave_right_zone(c, [342.5, 176.0]) + exp_r[1:]
+    assert [norm(l) for l in lines] == [norm(l) for l in exp_r], (lines, exp_r)
     return ("PAUSE (normal/Hebel/Schacht), PREPARE (Rebase, Sperren, Hebel), "
             "RETURN (Ziel Bettkante, vom Hebel, chain_error), REBASE, CLEAN_PATH")
 

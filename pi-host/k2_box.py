@@ -626,6 +626,16 @@ def gcode_leave_cut_zone(c, pos):
             "M400"]
 
 
+def gcode_leave_right_zone(c, pos):
+    """Kopf rechts von safe_pos_x (z. B. nach Druck am rechten Rand): erst X
+    auf safe_pos_x (225) holen, bevor 'G0 Y345' nach hinten fährt – hinten
+    rechts (X > 225, Y = 345) blockiert die Kopf-Kabelkette (16.12.2026 live:
+    X key789 -> Versatz -> G0 Y378 neben Schacht in die Rückwand -> Y key789)."""
+    if pos is None or float(pos[0]) <= float(c["safe_pos_x"]) + 0.01:
+        return []
+    return ["G0 X%s F%s" % (_n(c["safe_pos_x"]), _n(c["travel_velocity"]))]
+
+
 def gcode_safe_pos(c):
     """Schacht verlassen (Stock-T0-Beispiel Schritt 11): G0 X160 / G0 Y345."""
     f = _n(c["travel_velocity"])
@@ -5477,8 +5487,9 @@ class PrinterK2Box:
         lines = gcode_go_extrude_pos(c)
         # Kopf noch am Schneidhebel (abgebrochener Schnitt, Schritt von Hand
         # wiederholt): erst nur X heraus, sonst zöge "G0 Y345" den Kopf
-        # seitlich am Hebel entlang.
-        lead = gcode_leave_cut_zone(c, pos)
+        # seitlich am Hebel entlang. Rechts von safe_pos_x (225): erst X auf
+        # safe_pos_x holen, damit "G0 Y345" nicht hinten rechts anstößt.
+        lead = gcode_leave_cut_zone(c, pos) or gcode_leave_right_zone(c, pos)
         if lead:
             lines = lines[:1] + lead + lines[1:]
         return self._move(gcmd, "Abfallschacht (BOX_GO_TO_EXTRUDE_POS)", lines)

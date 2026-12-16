@@ -180,18 +180,21 @@ class LimitsCore:
             if _homed(self.kin.limits[axis]):
                 self.kin.limits[axis] = tuple(rail.get_range())
 
-    def widen(self, owner, reason=""):
+    def widen(self, owner, reason="", for_homing=False):
         """Weiten (X min -> x_min_wide, Y max -> y_max_wide). LimitsError,
-        wenn X oder Y nicht gehomt ist (nichts geändert)."""
-        hx, hy = self.axes_homed()
-        if not (hx and hy):
-            raise LimitsError(
-                "Aufweiten der Fahrgrenzen verweigert: %s nicht referenziert "
-                "(G28 X Y zuerst) – nichts geändert"
-                % "/".join(a for a, h in zip("XY", (hx, hy)) if not h))
+        wenn X oder Y nicht gehomt ist (nichts geändert) – außer for_homing=True
+        (G28 Y aus dem Schacht Y 378 braucht > 358,2 mm Suchweg; _apply lässt
+        ungehomte kin.limits ungehomt)."""
+        if not for_homing:
+            hx, hy = self.axes_homed()
+            if not (hx and hy):
+                raise LimitsError(
+                    "Aufweiten der Fahrgrenzen verweigert: %s nicht referenziert "
+                    "(G28 X Y zuerst) – nichts geändert"
+                    % "/".join(a for a, h in zip("XY", (hx, hy)) if not h))
         self.holders[owner] = reason or owner
         self._apply(True)
-        self.log.append(("wide", owner, reason))
+        self.log.append(("wide_homing" if for_homing else "wide", owner, reason))
 
     def release(self, owner):
         """Halter zurückgeben; ohne Halter wieder eng."""
@@ -573,8 +576,9 @@ class PrinterK2Limits:
         if self.core is None:
             raise gcmd.error("[k2_limits] noch nicht verbunden")
         reason = gcmd.get("REASON", "G-Code")
+        for_homing = bool(gcmd.get_int("HOMING", 0))
         try:
-            self.core.widen(GCODE_OWNER, reason)
+            self.core.widen(GCODE_OWNER, reason, for_homing=for_homing)
         except LimitsError as exc:
             raise gcmd.error(str(exc))
         (xl, _xh), (_yl, yh) = self.core.wide[0], self.core.wide[1]
