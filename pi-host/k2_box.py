@@ -461,6 +461,12 @@ CHANGE_DEFAULTS = {
     # am Ziel ansteht bzw. zurückfedert) -> kein Stock-Retry, keine
     # Reinigungsfahrt, kein Fehlschlag. 0 = aus (Verhalten bis 15.11.2026).
     "extrude_stall_head_grace": 2.5,
+    # 17.12.2026: meldet Stage 1 (mode 0) beim Einzug 0x05 (Feeder-Out / Hub
+    # nicht in 7 s erreicht, z. B. frisch nachgelegtes Filament in der Pause
+    # beim ersten Anlauf nicht weit genug vorgeschoben), den Box-Fehler per
+    # 0x04 [00 01] quittieren und mode 0 so oft automatisch wiederholen.
+    # 0 = aus (sofortiger Fehler wie bisher).
+    "extrude_mode0_retries": 1,
     # 15.11.2026 (Idee aus K2 OpenKlipper): bleibt der Kopfsensor nach dem
     # Rückzug belegt, obwohl der Hub leer ist (abgeschnittenes Reststück im
     # Kopf, live 09.11.2026), das Stück im Schacht in Schritten durch die
@@ -491,7 +497,7 @@ CHANGE_DEFAULTS = {
     "ending_material_timeout": 3600.0,
 }
 CHANGE_INT_KEYS = ("wipe_shakes", "max_temp_flush_times", "max_tube_length",
-                   "stub_clear_tries", "recut_tries")
+                   "stub_clear_tries", "recut_tries", "extrude_mode0_retries")
 # Restmaterial-Ausspülen (Stock BoxAction.extrusion_all_materials Z.1783–
 # 1824): Stücke zu 80 mm (K80 @0x1c781c), danach set_cool_temp (M104 S140)
 # – Abkühlen nur außerhalb einer Wechselkette (s.
@@ -2427,6 +2433,9 @@ def parse_options(opts):
     if not 0.0 <= cfg["extrude_stall_head_grace"] <= 10.0:
         raise ValueError("extrude_stall_head_grace muss 0..10 s sein: %r"
                          % (cfg["extrude_stall_head_grace"],))
+    if not 0 <= cfg["extrude_mode0_retries"] <= 3:
+        raise ValueError("extrude_mode0_retries muss 0..3 sein: %r"
+                         % (cfg["extrude_mode0_retries"],))
     if not 0 <= cfg["stub_clear_tries"] <= 5:
         raise ValueError("stub_clear_tries muss 0..5 sein: %r"
                          % (cfg["stub_clear_tries"],))
@@ -3112,7 +3121,8 @@ class K2BoxController:
     def do_extrude(self, slot, odo_polls=ODO_POLLS_DEFAULT, dry_run=False,
                    sensor_fn=None, sensor_timeout=90.0, poll_interval=2.0,
                    sensor_check=0.1, stage7_fn=None, stage7_delay=0.0,
-                   retry_fn=None, inhibit=True, stall_head_grace=0.0):
+                   retry_fn=None, inhibit=True, stall_head_grace=0.0,
+                   mode0_retries=0):
         """Box-Extrude A4 (Byte-folge == cfsseq.build_extrude_sequence).
 
         ``inhibit`` (18.10.2026, A2): False = 0x0f [01] vor und 0x0f [00]
@@ -3185,6 +3195,8 @@ class K2BoxController:
         retries = []
         stall = _BOX.STATUS_ODOMETER_STALL
         hub_no_move = _BOX.STATUS_HUB_NO_MOVE
+        feed_out = _BOX.STATUS_FEED_OUT
+        max_mode0 = max(0, int(mode0_retries or 0))
         max_full = int(getattr(_SEQ, "EXTRUDE_RETRY_MAX", 1))
         max_restart = int(getattr(_SEQ, "EXTRUDE_FEED_RESTARTS", 1))
 
@@ -3285,19 +3297,46 @@ class K2BoxController:
                         retry_fn("arrived", exc)
 
         def _attempt():
-            # Ein Versuch: mode 0, dann Förderphase mit höchstens
+            # Ein Versuch: mode 0 (bei 0x05 optional bis zu max_mode0-mal
+            # Fehler quittieren + nachziehen), dann Förderphase mit höchstens
             # max_restart mode-4-Neustarts bei 0x0c.
-            try:
-                _run(_SEQ.EXTRUDE_MODE_STAGE1, 0x00, "Stage1 (mode 0)")
-            except CfsStatusError as exc:
-                if exc.status == hub_no_move:
-                    # Stock (Hi-Mitschnitt): 04 [00 01] + 11 [m 01]
-                    try:
-                        _short_retrude()
-                    except Exception:
-                        pass
-                    retries.append("0x09-abbruch")
-                raise
+            m0_tries = 0
+            while True:
+                try:
+                    _run(_SEQ.EXTRUDE_MODE_STAGE1, 0x00, "Stage1 (mode 0)")
+                    break
+                except CfsStatusError as exc:
+                    if exc.status == feed_out and m0_tries < max_mode0:
+                        try:
+                            self._cancel_wait(
+                                "Einzug SLOT=%s (vor 0x05-Nachziehen)"
+                                % letter)
+                        except BoxCancelled:
+                            _stop_feed()
+                            raise
+                        m0_tries += 1
+                        retries.append("0x05-mode0-neustart")
+                        if retry_fn is not None:
+                            retry_fn("mode0", exc)
+                        self.action.communication_set_box_mode_feed()
+                        self.pause(0.5)
+                        continue
+                    if exc.status == feed_out and m0_tries:
+                        raise CfsStatusError(
+                            exc.status,
+                            "%s – auch nach %d Nachzieh-Versuch%s "
+                            "(extrude_mode0_retries)" % (
+                                exc.name, m0_tries,
+                                "" if m0_tries == 1 else "en"),
+                            exc.data, exc.fun)
+                    if exc.status == hub_no_move:
+                        # Stock (Hi-Mitschnitt): 04 [00 01] + 11 [m 01]
+                        try:
+                            _short_retrude()
+                        except Exception:
+                            pass
+                        retries.append("0x09-abbruch")
+                    raise
             restarts = 0
             while True:
                 try:
@@ -3732,6 +3771,11 @@ class PrinterK2Box:
         self._extern_tool = None
         self.extern_last = ""
         self.extern_rfid_last = ""
+        # 17.12.2026: Nachzieh-Hilfe nach gescheitertem CFS-Einzug (EXTRUDE)
+        self._retry_load_tnn = ""
+        self._retry_prompt_open = False
+        self._print_hold_suspended = False
+        self._in_runout_resume = False
         for name, func, desc in (
                 ("KTWO_BOX_PRE_OPT", self.cmd_pre_opt,
                  "Wechsel beginnen (= M8200 P) [TNN=T1A] [Z_HOP=mm]"),
@@ -3764,6 +3808,12 @@ class PrinterK2Box:
                  "Box-Zustand abwarten (IDLE/PRINT) [TIMEOUT=s]"),
                 ("KTWO_BOX_ERROR_CLEAR", self.cmd_error_clear,
                  "Wechsel-Fehler quittieren (+ Box 0x04 IDLE mit allow_write)"),
+                ("KTWO_BOX_RETRY_LOAD", self.cmd_retry_load,
+                 "Nach CFS-Einzugsfehler: Fehler löschen, Fach erneut "
+                 "einziehen und im pausierten Druck bei Erfolg fortsetzen "
+                 "[TNN=T1A..T1D|SLOT=A..D]"),
+                ("KTWO_BOX_PROMPT_END", self.cmd_prompt_end,
+                 "Mainsail-Hinweisfenster schließen"),
                 ("KTWO_BOX_RESUME_FIX", self.cmd_resume_fix,
                  "Nach RESUME: Z auf Höhe vor dem abgebrochenen Wechsel "
                  "[CLEAR=1] (CLEAR aus PAUSE: Z steckt im Rückfahrziel)"),
@@ -4564,6 +4614,9 @@ class PrinterK2Box:
             # Einzug schaltet 0x0f im Druck nicht um
             "print_hold": bool(self.controller is not None
                                and self.controller.print_hold),
+            "extrude_mode0_retries": int(self.cfg.get(
+                "extrude_mode0_retries", 0)),
+            "retry_load_tnn": self._retry_load_tnn or "",
             # Externe Spule (19.10.2026, README §18): source cfs|extern (Makros
             # T0..T15/M8200/EXTERN_*), gespeichertes externes Material,
             # erstes Werkzeug des laufenden Drucks (-1 = keins)
@@ -5875,8 +5928,10 @@ class PrinterK2Box:
                                         % (exc,))
                 finally:
                     self._pause_from_fail = False
+            self._extrude_fehler_hilfe(gcmd, name, text, im_druck=True)
             return None
         ch = self.chain
+        fail_tnn = ch.get("tnn") if ch.get("active") else ""
         if ch.get("active") and ch.get("temp_changed"):
             # Außerhalb eines Drucks: Heizung zurück wie Stock SET_COOL_TEMP
             # (idle_timeout schaltet am Pi nie ab). Externe Spule: aus; CFS-
@@ -5897,11 +5952,163 @@ class PrinterK2Box:
                         "Düse von Hand ausschalten"
                         % (_n(ziel), self._exc_text(exc)))
         self._chain_cleanup(gcmd)
+        self._extrude_fehler_hilfe(gcmd, name, text, im_druck=False,
+                                   fallback_tnn=fail_tnn)
         if check:
             msg += " – " + check
         if hasattr(gcmd, "error"):
             raise gcmd.error(msg)
         raise RuntimeError(msg)
+
+    def _close_prompt(self):
+        self._retry_prompt_open = False
+        try:
+            self.gcode.respond_info("action:prompt_end")
+        except Exception:
+            pass
+
+    def _restore_suspended_print_hold(self, ctl):
+        """Wurde print_hold nach einem Einzugsfehler zum Nachstecken am Fach
+        vorübergehend aufgehoben, nach erfolgreichem Einzug im Druck/in der
+        Pause wieder aktivieren (0x0d [0f 00] + 0x0f [01]). Wirft nie."""
+        if not self._print_hold_suspended:
+            return
+        self._print_hold_suspended = False
+        if not self._print_active() or not self.cfg.get("allow_write"):
+            return
+        try:
+            ctl.do_print_state(True)
+        except Exception:
+            pass
+
+    def _extrude_target_tnn(self, gcmd, fallback_tnn=""):
+        """Ziel-TNN eines gescheiterten EXTRUDE-Schritts oder ''."""
+        candidates = []
+        if self.aborted and self.aborted.get("tnn"):
+            candidates.append(self.aborted.get("tnn"))
+        if self.chain.get("active") and self.chain.get("tnn"):
+            candidates.append(self.chain.get("tnn"))
+        if fallback_tnn:
+            candidates.append(fallback_tnn)
+        if gcmd is not None:
+            try:
+                raw_tnn = gcmd.get("TNN", None)
+            except Exception:
+                raw_tnn = None
+            if raw_tnn:
+                candidates.append(raw_tnn)
+            try:
+                raw_slot = gcmd.get("SLOT", None)
+            except Exception:
+                raw_slot = None
+            if raw_slot is not None:
+                try:
+                    _i, letter, _m = parse_slot(raw_slot)
+                    candidates.append("T%d%s" % (
+                        int(self.cfg.get("box_addr", 1)), letter))
+                except ValueError:
+                    pass
+        if self._retry_load_tnn:
+            candidates.append(self._retry_load_tnn)
+        box_cfg = int(self.cfg.get("box_addr", 1))
+        for cand in candidates:
+            try:
+                box, _idx, _letter, tnn = parse_tnn(cand)
+            except ValueError:
+                continue
+            if box == box_cfg:
+                return tnn
+        return ""
+
+    def _extrude_fehler_hilfe(self, gcmd, name, text, im_druck,
+                              fallback_tnn=""):
+        """17.12.2026: Scheitert KTWO_BOX_EXTRUDE mit einem CFS-Einzugs- oder
+        Förderfehler, CFS am leeren Hub nicht rot/gesperrt hängenlassen (0x04
+        [00 01] + Auto-Ansaugen frei, falls print_hold aktiv war) und in
+        Mainsail ein Hinweisfenster zum erneuten Einziehen öffnen. Wirft nie."""
+        if name != "EXTRUDE" or self._in_runout_resume or self._end_print \
+                or self._cancel_requested() or self.source == SOURCE_EXTERN \
+                or not self._released():
+            return False
+        s = str(text or "")
+        if "Box-Status 0x" not in s and "Kopf-Filamentsensor nach " not in s:
+            return False
+        tnn = self._extrude_target_tnn(gcmd, fallback_tnn=fallback_tnn)
+        if not tnn:
+            return False
+        _box, _idx, letter, tnn = parse_tnn(tnn)
+        tool = self._tool_of(tnn)
+        self._retry_load_tnn = tnn
+        m = re.search(r"Box-Status 0x([0-9a-fA-F]{2})", s)
+        code = int(m.group(1), 16) if m else None
+        # Vor dem Hub gescheitert (0x05 Feeder-Out, 0x16 Slot leer, 0x09 Hub
+        # ohne Bewegung nach _short_retrude) -> Hub ist frei, der Nutzer muss
+        # das Filament vorne am Fach nachschieben können: Box-ERROR löschen
+        # und Auto-Ansaugen (falls durch print_hold gesperrt) freigeben.
+        vor_hub = code in (
+            _BOX.STATUS_FEED_OUT,
+            _BOX.STATUS_NO_FILAMENT,
+            _BOX.STATUS_HUB_NO_MOVE,
+        )
+        preload_frei = False
+        if vor_hub and self.cfg.get("allow_write"):
+            try:
+                ctl = self._ensure_controller()
+                was_hold = bool(ctl.print_hold or self._print_hold_suspended)
+                ctl.action.communication_set_box_mode_feed()
+                ctl.do_print_state(False)
+                self._print_hold_suspended = was_hold
+                preload_frei = True
+            except Exception:
+                preload_frei = False
+        zeilen = [
+            "action:prompt_begin CFS-Einzug fehlgeschlagen (Fach %s)" % letter]
+        if vor_hub:
+            zeilen.append(
+                "action:prompt_text Fach %s (%s = %s): Die CFS konnte das "
+                "Filament beim Einziehen nicht richtig greifen (%s)."
+                % (letter, tnn, tool, s))
+            if preload_frei:
+                zeilen.append(
+                    "action:prompt_text Die rote Sperre an der CFS wurde "
+                    "aufgehoben – das automatische Ansaugen am Fach ist "
+                    "jetzt frei.")
+            zeilen.append(
+                "action:prompt_text Abhilfe: Filament an Fach %s kurz 2–3 cm "
+                "herausziehen, Ende ggf. gerade abschneiden und neu "
+                "einschieben, bis die CFS es selbst ansaugt." % letter)
+        else:
+            zeilen.append(
+                "action:prompt_text Fach %s (%s = %s): Das Filament hat den "
+                "Druckkopf nicht erreicht (%s)." % (letter, tnn, tool, s))
+            zeilen.append(
+                "action:prompt_text Abhilfe: Zufuhrschlauch, Puffer und "
+                "Kopfeinlass auf Knick oder Klemmstelle prüfen.")
+        if im_druck:
+            zeilen.append(
+                "action:prompt_text Danach auf „Erneut einziehen & "
+                "Fortsetzen“ klicken. Tritt der Fehler erneut auf, setzt der "
+                "Drucker NICHT fort, sondern bleibt sicher pausiert.")
+            zeilen.append(
+                "action:prompt_button Erneut einziehen & Fortsetzen|"
+                "KTWO_BOX_RETRY_LOAD|primary")
+        else:
+            zeilen.append(
+                "action:prompt_text Danach auf „Erneut einziehen“ klicken.")
+            zeilen.append(
+                "action:prompt_button Erneut einziehen|"
+                "KTWO_BOX_RETRY_LOAD|primary")
+        zeilen += [
+            "action:prompt_footer_button Schließen|KTWO_BOX_PROMPT_END|info",
+            "action:prompt_show"]
+        try:
+            for z in zeilen:
+                self.gcode.respond_info(z)
+            self._retry_prompt_open = True
+        except Exception:
+            logging.exception("k2_box: Hinweisfenster CFS-Einzugsfehler")
+            return False
+        return True
 
     @staticmethod
     def _check_hint(text):
@@ -6459,6 +6666,10 @@ class PrinterK2Box:
             if head is True:
                 if hub == mask:
                     ctl.loaded_slot = letter
+                    self._restore_suspended_print_hold(ctl)
+                    self._retry_load_tnn = ""
+                    if self._retry_prompt_open:
+                        self._close_prompt()
                     gcmd.respond_info("[k2_box] EXTRUDE: %s bereits geladen"
                                       % (tnn,))
                     return
@@ -6507,6 +6718,12 @@ class PrinterK2Box:
                         "-> als angekommen gewertet (kein Stock-Retry, keine "
                         "Reinigungsfahrt; extrude_stall_head_grace)" % (
                             tnn, self._exc_text(exc)))
+                elif kind == "mode0":
+                    gcmd.respond_info(
+                        "[k2_box] EXTRUDE %s: %s – Box-Fehler per 0x04 "
+                        "[00 01] quittiert, ziehe automatisch nach "
+                        "(extrude_mode0_retries)" % (
+                            tnn, self._exc_text(exc)))
                 elif kind == "restart":
                     gcmd.respond_info(
                         "[k2_box] EXTRUDE %s: %s – Stock-Retry: Düsenreinigung, "
@@ -6530,8 +6747,13 @@ class PrinterK2Box:
                 poll_interval=c["extrude_poll_interval"],
                 stage7_fn=_stage7, stage7_delay=c["stage7_delay"],
                 retry_fn=_retry, inhibit=inhibit,
-                stall_head_grace=c["extrude_stall_head_grace"])
+                stall_head_grace=c["extrude_stall_head_grace"],
+                mode0_retries=c["extrude_mode0_retries"])
             self._move(gcmd, "Bewegungen abwarten", ["M400"], wrap=False)
+            self._restore_suspended_print_hold(ctl)
+            self._retry_load_tnn = ""
+            if self._retry_prompt_open:
+                self._close_prompt()
             self._remember_tag(ctl, letter)
             # frisch geladenes Ende (nur Stage 7 in der Düse): Rückzug ohne
             # Schnitt geht (live 22.10.2026, 9.3 alle Slots) -> Schutz frei
@@ -7303,6 +7525,114 @@ class PrinterK2Box:
                         "neu geladen" if self.head_cut else ""))
         gcmd.respond_info(msg)
 
+    def cmd_prompt_end(self, gcmd):
+        self._retry_prompt_open = False
+        gcmd.respond_info("action:prompt_end")
+
+    def cmd_retry_load(self, gcmd):
+        """KTWO_BOX_RETRY_LOAD [TNN=T1A..T1D|SLOT=A..D]:
+        Nach einem gescheiterten CFS-Einzug Fehler quittieren, Ziel-Fach
+        erneut einziehen + spülen und im pausierten Druck NUR dann RESUME
+        ausführen, wenn kein Fehler auftrat und der Kopfsensor Filament
+        meldet (sonst bleibt der Druck sicher pausiert und das Hinweisfenster
+        erscheint erneut)."""
+        def _err(txt):
+            msg = "[k2_box] KTWO_BOX_RETRY_LOAD: %s" % (txt,)
+            if hasattr(gcmd, "error"):
+                raise gcmd.error(msg)
+            raise ValueError(msg)
+
+        self._close_prompt()
+        c = self.cfg
+        if self.source == SOURCE_EXTERN:
+            _err("Quelle ist EXTERN (externe Spule) – LOAD_FILAMENT benutzen")
+        if not self._released():
+            _err("CFS-Wechsel nicht freigegeben (allow_write=%s, allow_move=%s)"
+                 % (c.get("allow_write"), c.get("allow_move")))
+        if self.chain.get("active"):
+            _err("Wechselkette läuft bereits (%s)"
+                 % (self.chain.get("tnn") or "offen",))
+        im_druck = self._print_active()
+        if im_druck and not self._is_paused():
+            _err("Druck läuft (nicht pausiert) – nichts bewegt")
+        tnn_raw = gcmd.get("TNN", None)
+        slot_raw = gcmd.get("SLOT", None)
+        try:
+            if tnn_raw:
+                box, idx, letter, tnn = self._check_tnn(tnn_raw)
+            elif slot_raw is not None:
+                idx, letter, _m = parse_slot(slot_raw)
+                box = int(c.get("box_addr", 1))
+                tnn = "T%d%s" % (box, letter)
+            else:
+                cand = (self._retry_load_tnn
+                        or (self.aborted or {}).get("tnn") or "")
+                if not cand:
+                    _err("kein Fach zum Nachziehen gemerkt – SLOT=A..D oder "
+                         "TNN=T1A..T1D angeben")
+                box, idx, letter, tnn = self._check_tnn(cand)
+        except ValueError as exc:
+            _err(str(exc))
+        tool_idx = (box - 1) * len(SLOT_LETTERS) + idx
+        if im_druck and not self._homed_ok():
+            _err("X/Y/Z nicht referenziert – Fortsetzen im Druck nicht möglich")
+        self.cmd_error_clear(gcmd)
+        if im_druck:
+            _temp, tparam = self._runout_temp(gcmd, tnn)
+            gcmd.respond_info(
+                "[k2_box] RETRY_LOAD: ziehe %s (Fach %s) in der Pause erneut "
+                "ein – Fortsetzen (RESUME) folgt nur bei Erfolg"
+                % (tnn, letter))
+            self._script([
+                "KTWO_BOX_PRE_OPT TNN=%s Z_HOP=0 SOURCE=T" % (tnn,),
+                "KTWO_BOX_CUT",
+                "KTWO_BOX_RETRUDE",
+                ("KTWO_BOX_EXTRUDE TNN=%s %s" % (tnn, tparam)).strip(),
+                "KTWO_BOX_WASTE",
+                ("KTWO_BOX_FLUSH TNN=%s TOOL=%d %s"
+                 % (tnn, tool_idx, tparam)).strip(),
+                "KTWO_BOX_END_OPT RETURN=0"])
+            if self._cancel_requested():
+                gcmd.respond_info(
+                    "[k2_box] RETRY_LOAD: Druckabbruch (CANCEL) wartet – "
+                    "kein RESUME")
+                return None
+            if self.chain_error:
+                self._respond_error(
+                    "[k2_box] RETRY_LOAD: erneuter Einzug %s fehlgeschlagen "
+                    "– Druck bleibt sicher PAUSIERT (kein RESUME)" % (tnn,))
+                return None
+            if self._head_filament() is not True:
+                self._respond_error(
+                    "[k2_box] RETRY_LOAD: Kopf-Filamentsensor meldet nach "
+                    "dem Einzug von %s kein Filament – Druck bleibt sicher "
+                    "PAUSIERT (kein RESUME)" % (tnn,))
+                return None
+            gcmd.respond_info(
+                "[k2_box] RETRY_LOAD: %s erfolgreich eingezogen (Kopfsensor "
+                "meldet Filament) – setze Druck fort (RESUME)" % (tnn,))
+            self._script(["RESUME"])
+            return None
+        if c.get("allow_move") and not self._homed_ok():
+            self._script(["G28"])
+        gcmd.respond_info(
+            "[k2_box] RETRY_LOAD: ziehe %s (Fach %s) erneut ein"
+            % (tnn, letter))
+        self._script([
+            "KTWO_BOX_PRE_OPT TNN=%s SOURCE=T" % (tnn,),
+            "KTWO_BOX_CUT",
+            "KTWO_BOX_RETRUDE",
+            "KTWO_BOX_EXTRUDE TNN=%s" % (tnn,),
+            "KTWO_BOX_WASTE",
+            "KTWO_BOX_FLUSH TNN=%s TOOL=%d" % (tnn, tool_idx),
+            "KTWO_BOX_END_OPT RETURN=0",
+            "KTWO_BOX_SAFE_POS",
+            "M104 S0"])
+        gcmd.respond_info(
+            "[k2_box] RETRY_LOAD: %s erfolgreich eingezogen – Düse kühlt ab"
+            % (tnn,))
+        return None
+
     def cmd_resume_fix(self, gcmd):
         # CLEAR=1 (aus dem PAUSE-Makro bei JEDER neuen Pause): ein Rückfahrziel
         # mit Z (PAUSE CFS_RETURN_Z) ersetzt die Z-Korrektur; zugleich keine
@@ -7502,6 +7832,7 @@ class PrinterK2Box:
             "Schacht, Einzug bis in den Kopf, Spülen; danach Fortsetzen"
             % (tnn,))
         ab = {"step": "RUNOUT", "tnn": tnn, "source": "RUNOUT"}
+        self._in_runout_resume = True
         try:
             self._redo_change(gcmd, ab)
         except Exception:
@@ -7509,6 +7840,8 @@ class PrinterK2Box:
             # pausiert, Hinweis erneut zeigen
             self._runout_hinweis()
             raise
+        finally:
+            self._in_runout_resume = False
         self.runout_tnn = ""
         return None
 
@@ -8582,6 +8915,10 @@ class PrinterK2Box:
         self._pause_from_fail = False
         self.pending_resume_z = None
         self._keep_start_pos = None
+        self._retry_load_tnn = ""
+        self._print_hold_suspended = False
+        if self._retry_prompt_open:
+            self._close_prompt()
         if had_error and self.cfg.get("allow_write") \
                 and self.source != SOURCE_EXTERN:
             # wie KTWO_BOX_ERROR_CLEAR: 0x04 [00 01] löscht einen Box-ERROR

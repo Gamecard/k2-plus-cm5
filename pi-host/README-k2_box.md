@@ -1537,3 +1537,23 @@ Zum gezielten Freispülen der Düse beim Wechsel von Hochtemperatur-Material (z.
   - Erzeugt absteigende, aufsteigende oder Einzel-Stufen (`START_TEMP == END_TEMP`, max. 20 Stufen, Grenzen aus `min_extrude_temp` und `max_temp`/`[k2_safety]`).
   - Schaltet bei Quelle `CFS` und belegtem Hub eine nach Neustart in `STATE_IDLE` stehende Box automatisch mit `0x04 [mask, 00]` in `STATE_PRINT` (Puffer-Nachförderung); bei Quelle `EXTERN` werden **0** RS485-Frames gesendet.
   - Fährt unter deaktiviertem Kopfsensor in den Abfallschacht (`X133 Y378`), hilft beim Abkühlen zwischen Stufen mit Bauteillüfter (`S180`), spült in `≤ 90`-mm-Hüben (`M106 P0 S50`), bläst 5 s ab, streift zwischen den Stufen am Blech und nach der letzten Stufe zusätzlich am Silikonstreifen ab (`X160 Y345`) und aktualisiert `remain_material` auf die Endtemperatur. Test: `test_temp_flush_und_makro` (`test_k2_box.py` 100/100).
+
+## Automatischer `0x05`-Nachzieh-Versuch und Hinweisfenster `KTWO_BOX_RETRY_LOAD` (17.12.2026)
+
+**Live-Vorfall 17.12.2026 (Spulenwechsel auf Fach C / `T2` während der Druckpause):**
+
+1. Zu Druckbeginn sperrt `KTWO_BOX_PRINT_START` das automatische Ansaugen der CFS (`0x0d [0f 00]` + `0x0f [01]`, `print_hold = True`). Schiebt der Nutzer in einer Druckpause neues Filament in ein Fach, zieht die CFS es nicht von selbst an die Feeder-Räder.
+2. Beim anschließenden `T2` schaffte Stage 1 (`0x10 mode 0`) das frisch eingesteckte Filament im ersten 7-s-Anlauf nicht bis zum Hub-Sensor (`Box-Status 0x05`: `Feeder-Out / Hub nicht in 7 s erreicht`). Die CFS ging in `STATE_ERROR` (rote LED) und blieb wegen `print_hold` auch für ein Nachschieben von Hand gesperrt.
+
+**Lösung (`test_k2_box.py` 101/101, `test_extrude_0x05_nachziehen_und_retry_prompt`):**
+
+- **Automatischer Nachzieh-Versuch bei `0x05` (`extrude_mode0_retries: 1`, `0..3`, `0 = aus`):**
+  - Scheitert `0x10 mode 0` in `do_extrude` mit `0x05` (`STATUS_FEED_OUT`), quittiert `[k2_box]` den Fehler einmal automatisch (`0x04 [00 01]`), wartet `0,5 s` und startet `mode 0` sofort ein zweites Mal (im Controller Default `0`, damit Roh-Frame-Vergleiche unverändert bleiben; in `[k2_box]` Default `1`).
+- **CFS-Freigabe fürs Nachstecken + Mainsail-Hinweisfenster (`action:prompt_*`):**
+  - Scheitert `KTWO_BOX_EXTRUDE` trotzdem vor dem Hub (`0x05`, `0x16`, `0x09`), hebt `[k2_box]` die rote Fehlerblockade an der CFS sofort auf (`0x04 [00 01]`) und schaltet das automatische Ansaugen frei (`0x0d [0f 01]` + `0x0f [00]`), sodass das Filament am Fach einfach 2–3 cm herausgezogen und neu eingeschoben werden kann (`chain_error` in Klipper bleibt zur `RESUME`-Sperre gesetzt; nach erfolgreichem Einzug im Druck stellt `[k2_box]` `print_hold` automatisch wieder her).
+  - Gleichzeitig öffnet `[k2_box]` ein Hinweisfenster mit genau einem zustandsabhängigen Hauptknopf plus `Schließen` (`KTWO_BOX_PROMPT_END`):
+    - **Im Druck / in der Pause:** **`Erneut einziehen & Fortsetzen`** → `KTWO_BOX_RETRY_LOAD`.
+    - **Außerhalb eines Drucks (Leerlauf):** **`Erneut einziehen`** → `KTWO_BOX_RETRY_LOAD` (lädt ohne `RESUME` und schaltet die Düse danach auf `0 °C`).
+- **Sicherheitsverhalten von `KTWO_BOX_RETRY_LOAD` `[TNN=T1A..T1D|SLOT=A..D]`:**
+  - Quittiert `chain_error`, schließt das alte Fenster und führt die Einzugskette für das gemerkte Fach erneut aus.
+  - Ruft im pausierten Druck **`RESUME` nur dann** auf, wenn `chain_error == ""` **und** der Kopf-Filamentsensor (`filament_sensor`) tatsächlich Filament meldet (`True`). Tritt der Fehler erneut auf, wird **`RESUME` nicht ausgeführt** – der Druck bleibt sicher pausiert (`140 °C`), die CFS wird wieder freigeschaltet und das Hinweisfenster öffnet sich erneut.

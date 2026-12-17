@@ -8063,6 +8063,181 @@ def test_temp_flush_und_makro():
     return "Stufen ab/auf/einzeln, CFS (0x04 PRINT) + EXTERN (0 Frames), Makro FLUSH_FILAMENT (SLOT/UNLOAD)"
 
 
+def test_extrude_0x05_nachziehen_und_retry_prompt():
+    """17.12.2026 (Live-Vorfall Spulenwechsel Fach C / T2 in der Pause):
+    1) 0x05 beim ersten mode 0 -> einmal automatisch quittieren (0x04 [00 01])
+       und nachziehen (extrude_mode0_retries=1; Controller-Default 0).
+    2) Bleibt 0x05 bestehen -> Druck pausiert, rote Sperre + print_hold an der
+       CFS aufgehoben (0x04 [00 01], 0x0d [0f 01], 0x0f [00]), Hinweisfenster
+       mit genau einem Hauptknopf (im Druck: Erneut einziehen & Fortsetzen;
+       im Leerlauf: Erneut einziehen) + Schließen (KTWO_BOX_PROMPT_END).
+    3) KTWO_BOX_RETRY_LOAD bei erneutem Fehler -> KEIN RESUME, bleibt pausiert
+       auf 140 °C, CFS wieder frei, Fenster erscheint erneut.
+    4) KTWO_BOX_RETRY_LOAD bei Erfolg -> T2 zieht ein, Kopfsensor True,
+       print_hold wieder aktiv, RESUME läuft automatisch."""
+    import inspect
+    for cmd_name in ("KTWO_BOX_RETRY_LOAD", "KTWO_BOX_PROMPT_END"):
+        assert upstream_gcode_name_ok(cmd_name), cmd_name
+    assert inspect.signature(
+        K.K2BoxController.do_extrude).parameters["mode0_retries"].default == 0
+    assert K.CHANGE_DEFAULTS["extrude_mode0_retries"] == 1
+    for bad in ({"extrude_mode0_retries": "-1"},
+                {"extrude_mode0_retries": "4"},
+                {"extrude_mode0_retries": "1.5"}):
+        try:
+            build_hull(**bad)
+        except Exception:
+            pass
+        else:
+            raise AssertionError("Grenze nicht geprüft: %r" % (bad,))
+
+    # 1) Einmaliger 0x05 auf mode 0: automatisches Nachziehen gelingt ohne Pause
+    bus, printer, mod = build_hull(allow_write="True")
+    bus.head_at_mm = 150.0
+    bus.need_extruder_for_mode7 = True
+    printer.set_printing(True)
+    mod.cmd_print_start(FakeGcmd({}))
+    m0_calls = [0]
+    orig_h = bus._handle
+
+    def once_05(addr, fun, payload, orig=orig_h):
+        if fun == 0x10 and len(payload) >= 2 and payload[1] == 0:
+            m0_calls[0] += 1
+            bus.mode0_status = 0x05 if m0_calls[0] == 1 else None
+        return orig(addr, fun, payload)
+    bus._handle = once_05
+    infos = run_chain(mod, "T1C")
+    assert m0_calls[0] == 2, m0_calls
+    assert not printer.paused and mod.chain_error == ""
+    assert mod.controller.loaded_slot == "C"
+    assert mod.controller.last_extrude_retries == ["0x05-mode0-neustart"]
+    assert any("0x05" in m and "ziehe automatisch nach" in m
+               for m in infos), infos
+    assert "action:prompt_show" not in printer.gcode.infos
+
+    # Gegenprobe extrude_mode0_retries=0: sofortiger Abbruch nach 1x mode 0
+    bus0, printer0, mod0 = build_hull(allow_write="True",
+                                      extrude_mode0_retries="0")
+    bus0.mode0_status = 0x05
+    printer0.set_printing(True)
+    mod0.cmd_extrude(FakeGcmd({"TNN": "T1C"}))
+    assert printer0.paused and "0x05" in mod0.chain_error
+    assert sum(1 for c in bus0.calls
+               if c[1] == 0x10 and c[2][1] == 0x00) == 1
+
+    # 2) Dauerhafter 0x05 im Druck: Pause + CFS fürs Nachstecken frei + Prompt
+    bus, printer, mod = build_hull(allow_write="True")
+    bus.head_at_mm = 150.0
+    bus.need_extruder_for_mode7 = True
+    printer.objects["gcode_macro _PI_PARAM"] = _Obj({"hotend_temp": 220.0})
+    printer.set_printing(True)
+    printer.target = 220.0
+    printer._refresh()
+    mod.cmd_print_start(FakeGcmd({}))
+    ctl = mod._ensure_controller()
+    assert ctl.print_hold and bus.preload_enable == 0 and bus.inhibit == 1
+    bus.mode0_status = 0x05
+    printer.gcode.infos[:] = []
+    run_chain(mod, "T1C")
+    assert printer.paused and "0x05" in mod.chain_error
+    assert "auch nach 1 Nachzieh-Versuch" in mod.chain_error, mod.chain_error
+    # CFS darf NICHT rot blockiert mit gesperrtem Auto-Preload hängenbleiben:
+    assert bus.state == 0 and bus.stored_error == 0, (bus.state, bus.stored_error)
+    assert not ctl.print_hold and bus.preload_enable == 1 and bus.inhibit == 0
+    assert mod.get_status()["retry_load_tnn"] == "T1C"
+    pinf = list(printer.gcode.infos)
+    assert "action:prompt_begin CFS-Einzug fehlgeschlagen (Fach C)" in pinf
+    assert "action:prompt_show" in pinf
+    btns = [z for z in pinf if z.startswith("action:prompt_button ")]
+    assert btns == ["action:prompt_button Erneut einziehen & Fortsetzen|"
+                    "KTWO_BOX_RETRY_LOAD|primary"], btns
+    assert ("action:prompt_footer_button Schließen|KTWO_BOX_PROMPT_END|info"
+            in pinf), pinf
+    assert any("automatische Ansaugen am Fach ist jetzt frei" in z
+               for z in pinf), pinf
+
+    # 3) Klick auf „Erneut einziehen & Fortsetzen“, ABER Fehler kommt wieder:
+    #    KEIN RESUME, Druck bleibt pausiert auf 140 °C, CFS wieder frei,
+    #    Hinweisfenster erscheint erneut!
+    printer.target = 140.0  # = macros.cfg PAUSE M104 S140
+    printer._refresh()
+    printer.gcode.infos[:] = []
+    n_sc = len(printer.gcode.scripts)
+    printer.gcode.run_script_from_command("KTWO_BOX_RETRY_LOAD")
+    sc_fail = printer.gcode.scripts[n_sc:]
+    assert "RESUME" not in sc_fail, sc_fail
+    assert printer.paused and printer.print_state == "paused"
+    assert "0x05" in mod.chain_error
+    assert printer.target == 140.0, printer.target
+    assert bus.state == 0 and bus.preload_enable == 1 and bus.inhibit == 0
+    pinf2 = list(printer.gcode.infos)
+    assert pinf2[0] == "action:prompt_end", pinf2[:3]
+    assert pinf2.count("action:prompt_show") == 1, pinf2
+    assert ("action:prompt_button Erneut einziehen & Fortsetzen|"
+            "KTWO_BOX_RETRY_LOAD|primary") in pinf2
+    assert any("Druck bleibt sicher PAUSIERT (kein RESUME)" in m
+               for m in printer.gcode.raw[-4:]), printer.gcode.raw[-4:]
+
+    # 4) Nutzer hat Filament in Fach C nachgeschoben -> Klick zieht ein & RESUME
+    bus.mode0_status = None
+    bus.head_at_mm = bus.odo + 100.0
+    printer.gcode.infos[:] = []
+    n_sc = len(printer.gcode.scripts)
+    printer.gcode.run_script_from_command("KTWO_BOX_RETRY_LOAD")
+    sc_ok = printer.gcode.scripts[n_sc:]
+    assert "RESUME" in sc_ok, sc_ok
+    assert not printer.paused and printer.print_state == "printing"
+    st = mod.get_status()
+    assert st["chain_error"] == "" and st["head_filament"] is True \
+        and st["loaded_tnn"] == "T1C" and st["retry_load_tnn"] == "", st
+    # Box-Druckzustand (print_hold) für den restlichen Druck wieder aktiv:
+    assert ctl.print_hold and bus.preload_enable == 0 and bus.inhibit == 1
+
+    # 5) Außerhalb eines Drucks (Leerlauf, z. B. LOAD_CFS): Knopf ohne
+    #    „Fortsetzen“, zieht ohne RESUME ein und schaltet Düse danach aus
+    bus3, printer3, mod3 = build_hull(allow_write="True")
+    bus3.head_at_mm = 150.0
+    bus3.need_extruder_for_mode7 = True
+    bus3.slots["D"]["filament"] = False  # 0x16 Slot ohne Filament
+    printer3.gcode.infos[:] = []
+    mod3.cmd_pre_opt(FakeGcmd({"TNN": "T1D", "SOURCE": "T"}))
+    try:
+        mod3.cmd_extrude(FakeGcmd({"TNN": "T1D"}))
+    except ValueError as exc:
+        assert "0x16" in str(exc)
+    else:
+        raise AssertionError("0x16 ohne Druck hätte G-Code-Fehler werfen müssen")
+    assert bus3.state == 0 and printer3.target == 0.0
+    pinf3 = list(printer3.gcode.infos)
+    btns3 = [z for z in pinf3 if z.startswith("action:prompt_button ")]
+    assert btns3 == ["action:prompt_button Erneut einziehen|"
+                     "KTWO_BOX_RETRY_LOAD|primary"], btns3
+    # Schließen-Knopf
+    g_end = FakeGcmd({})
+    mod3.cmd_prompt_end(g_end)
+    assert g_end.infos == ["action:prompt_end"] and not mod3._retry_prompt_open
+    # Filament eingesteckt -> KTWO_BOX_RETRY_LOAD im Leerlauf
+    bus3.slots["D"]["filament"] = True
+    n3 = len(printer3.gcode.scripts)
+    printer3.gcode.run_script_from_command("KTWO_BOX_RETRY_LOAD")
+    sc3 = printer3.gcode.scripts[n3:]
+    assert "RESUME" not in sc3 and "M104 S0" in sc3, sc3
+    assert mod3.get_status()["loaded_tnn"] == "T1D" \
+        and mod3.get_status()["head_filament"] is True
+
+    # 6) Sperren bei KTWO_BOX_RETRY_LOAD
+    _raises(mod3.cmd_retry_load, {}, "kein Fach zum Nachziehen gemerkt")
+    printer3.set_printing(True)  # läuft, NICHT pausiert
+    _raises(mod3.cmd_retry_load, {"SLOT": "D"}, "nicht pausiert")
+    printer3.set_printing(False)
+    mod3.source = K.SOURCE_EXTERN
+    _raises(mod3.cmd_retry_load, {"SLOT": "D"}, "EXTERN")
+    return ("0x05 1x Auto-Nachziehen (Default 1, Controller 0); Dauerfehler -> "
+            "CFS frei + Prompt (1 Hauptknopf je Zustand); Retry-Fail -> kein "
+            "RESUME + bleibt pausiert 140 °C + Prompt neu; Retry-Erfolg -> "
+            "Einzug + print_hold + RESUME; Leerlauf ohne RESUME + Sperren")
+
+
 TESTS = [
     ("kompletter Load-Ablauf (B)", test_load_ok),
     ("Fehlerabbruch 0x0c mit Meldung (A ~245 mm)",
@@ -8214,6 +8389,8 @@ TESTS = [
      test_cut_aus_schacht_und_push_rod),
     ("Temperatur-Stufen-Spülen FLUSH_FILAMENT + KTWO_BOX_TEMP_FLUSH (16.12.2026)",
      test_temp_flush_und_makro),
+    ("CFS-Einzug 0x05 Auto-Nachziehen + Hinweisfenster KTWO_BOX_RETRY_LOAD (17.12.2026)",
+     test_extrude_0x05_nachziehen_und_retry_prompt),
     ("Python-3.9-Syntax", test_python39),
 ]
 
