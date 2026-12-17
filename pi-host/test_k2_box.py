@@ -8172,7 +8172,10 @@ def test_extrude_0x05_nachziehen_und_retry_prompt():
     assert bus.state == 0 and bus.preload_enable == 1 and bus.inhibit == 0
     pinf2 = list(printer.gcode.infos)
     assert pinf2[0] == "action:prompt_end", pinf2[:3]
-    assert pinf2.count("action:prompt_show") == 1, pinf2
+    # 1x Lade-Statusfenster zu Beginn von RETRY_LOAD, dann 1x Fehlerfenster:
+    assert pinf2.count("action:prompt_show") == 2, pinf2
+    assert ("action:prompt_begin Filament wird geladen – Druck setzt "
+            "automatisch fort") in pinf2, pinf2
     assert ("action:prompt_button Erneut einziehen & Fortsetzen|"
             "KTWO_BOX_RETRY_LOAD|primary") in pinf2
     assert any("Druck bleibt sicher PAUSIERT (kein RESUME)" in m
@@ -8297,8 +8300,11 @@ def test_runout_cfs_freigabe_und_0x08_retry():
     assert bus.preload_enable == 1 and bus.inhibit == 0
     assert mod._print_hold_suspended is True
     pinf = list(printer.gcode.infos)
-    # Genau EIN Fenster – und zwar RETRY_LOAD statt totem RESUME-Knopf!
-    assert pinf.count("action:prompt_show") == 1, pinf
+    # 1x Lade-Statusfenster beim Start, danach 1x RETRY_LOAD-Fehlerfenster
+    # (KEIN totes RESUME-Fenster!):
+    assert pinf.count("action:prompt_show") == 2, pinf
+    assert ("action:prompt_begin Filament wird geladen – Druck setzt "
+            "automatisch fort") in pinf, pinf
     assert "action:prompt_begin CFS-Einzug fehlgeschlagen (Fach B)" in pinf
     assert ("action:prompt_button Erneut einziehen & Fortsetzen|"
             "KTWO_BOX_RETRY_LOAD|primary") in pinf
@@ -8327,6 +8333,121 @@ def test_runout_cfs_freigabe_und_0x08_retry():
     return ("Runout gibt CFS-Preload frei; verfrühtes RESUME mit 0x05->0x08 "
             "entsperrt CFS erneut + zeigt KTWO_BOX_RETRY_LOAD statt Deadlock; "
             "RETRY_LOAD zieht ein, stellt print_hold her und setzt fort")
+
+
+def test_insert_resume_und_ladestatus():
+    """17.12.2026: Automatisches Einziehen & Weiterdrucken nach dem Einschieben
+    einer neuen Spule am leeren CFS-Fach (runout_insert_resume /
+    KTWO_BOX_INSERT_RESUME) + Statusfenster & display_status beim Laden."""
+    class _FakeDisplay:
+        def __init__(self):
+            self.message = None
+            self.seen = []
+
+        def __setattr__(self, k, v):
+            object.__setattr__(self, k, v)
+            if k == "message" and hasattr(self, "seen"):
+                self.seen.append(v)
+
+    # 1) Runout in Fach B -> während PRELOAD noch warten, bei PRELOAD_DONE ->
+    #    automatisch KTWO_BOX_RETRY_LOAD TNN=T1B + RESUME ohne Nutzer-Klick!
+    bus, printer, mod = build_runout(runout_refill="False")
+    ds = _FakeDisplay()
+    printer.objects["display_status"] = ds
+    ctl = mod._ensure_controller()
+    ctl.loaded_slot = "B"
+    bus.slots["B"]["filament"] = False
+    mod.cmd_print_start(FakeGcmd({}))
+    printer.paused, printer.print_state = True, "paused"
+    printer._refresh()
+    bus.state, bus.print_frame_status = 2, 0x50
+    mod.cmd_runout(FakeGcmd({}))
+    assert mod.get_status()["insert_resume"] == 1
+    assert mod.get_status()["insert_resume_waiting"] == "T1B"
+
+    # Poll 1: Fach B noch leer -> nichts ausgelöst
+    n0 = len(printer.gcode.scripts)
+    mod._poll_ok(ctl.poll_status())
+    assert printer.gcode.scripts[n0:] == [] and printer.paused
+
+    # Poll 2: Nutzer schiebt Spule ein, CFS saugt gerade noch an (PRELOAD=1) ->
+    # noch NICHT dazwischenfunken!
+    bus.slots["B"]["filament"] = True
+    bus.state = 1  # BOX_STATE_PRELOAD
+    mod._poll_ok(ctl.poll_status())
+    assert printer.gcode.scripts[n0:] == [] and printer.paused
+
+    # Poll 3: CFS meldet 0x30 EVENT_PRELOAD_DONE (3) auf Fach B + IDLE ->
+    # automatischer Einzug + Spülen + RESUME!
+    bus.state = 0  # BOX_STATE_IDLE
+    bus.head_at_mm = bus.odo + 100.0
+    printer.gcode.infos[:] = []
+    mod._poll_ok({"kind": "event", "events": {"A": 0, "B": 3, "C": 0, "D": 0}})
+    sc = printer.gcode.scripts[n0:]
+    assert sc[0] == "KTWO_BOX_RETRY_LOAD TNN=T1B", sc[:3]
+    assert "RESUME" in sc, sc
+    assert not printer.paused and printer.print_state == "printing"
+    assert mod.get_status()["head_filament"] is True
+    assert mod.get_status()["insert_resume_waiting"] == ""
+    assert ctl.print_hold and bus.preload_enable == 0 and bus.inhibit == 1
+    # Während des Ladens wurden Statusfenster + display_status gesetzt und am
+    # Ende wieder sauber gelöscht:
+    assert any(m and "Fach B (T1B) wird geladen" in m for m in ds.seen), ds.seen
+    assert ds.message is None, ds.message
+    assert ("action:prompt_begin Filament wird geladen – Druck setzt "
+            "automatisch fort") in printer.gcode.infos
+
+    # 2) Schutz gegen Endlosschleife bei 0x05/0x08 mit bereits steckendem Faden:
+    #    erst nach Herausziehen + Neueinschieben darf der Poll feuern!
+    bus2, printer2, mod2 = build_hull(allow_write="True")
+    bus2.head_at_mm = 150.0
+    bus2.need_extruder_for_mode7 = True
+    printer2.objects["gcode_macro _PI_PARAM"] = _Obj({"hotend_temp": 220.0})
+    printer2.set_printing(True)
+    mod2.cmd_print_start(FakeGcmd({}))
+    ctl2 = mod2._ensure_controller()
+    bus2.mode0_status = 0x05  # Fach C steckt schon (saw_empty == False!)
+    run_chain(mod2, "T1C")
+    assert printer2.paused and mod2.get_status()["insert_resume_waiting"] == "T1C"
+    n2 = len(printer2.gcode.scripts)
+    # Unverändert steckendes Filament -> auch nach 3 IDLE-Polls KEIN Auto-Start!
+    for _ in range(3):
+        mod2._poll_ok(ctl2.poll_status())
+    assert printer2.gcode.scripts[n2:] == [] and printer2.paused
+    # Nutzer zieht Faden kurz raus -> Poll sieht leer -> schiebt neu ein:
+    bus2.slots["C"]["filament"] = False
+    mod2._poll_ok(ctl2.poll_status())
+    bus2.mode0_status = None
+    bus2.slots["C"]["filament"] = True
+    bus2.state = 1  # PRELOAD
+    mod2._poll_ok(ctl2.poll_status())
+    bus2.state = 0  # IDLE -> fertig angesaugt!
+    bus2.head_at_mm = bus2.odo + 100.0
+    mod2._poll_ok(ctl2.poll_status())
+    assert "RESUME" in printer2.gcode.scripts[n2:] and not printer2.paused
+
+    # 3) Abschaltbar per Config & Laufzeitbefehl KTWO_BOX_INSERT_RESUME ENABLE=0
+    bus3, printer3, mod3 = build_runout(runout_refill="False",
+                                        runout_insert_resume="False")
+    ctl3 = mod3._ensure_controller()
+    mod3.cmd_print_start(FakeGcmd({}))
+    printer3.paused, printer3.print_state = True, "paused"
+    printer3._refresh()
+    mod3.cmd_runout(FakeGcmd({}))
+    assert mod3.get_status()["insert_resume"] == 0
+    assert mod3.get_status()["insert_resume_waiting"] == ""
+    bus3.slots["A"]["filament"] = True
+    bus3.state = 0
+    n3 = len(printer3.gcode.scripts)
+    mod3._poll_ok({"kind": "event", "events": {"A": 3, "B": 0, "C": 0, "D": 0}})
+    assert printer3.gcode.scripts[n3:] == [] and printer3.paused
+    printer3.gcode.run_script_from_command("KTWO_BOX_INSERT_RESUME ENABLE=1")
+    assert mod3.get_status()["insert_resume"] == 1
+    printer3.gcode.run_script_from_command("KTWO_BOX_INSERT_RESUME ENABLE=0")
+    assert mod3.get_status()["insert_resume"] == 0
+    return ("Auto-Weiterdrucken nach Spulen-Einschub + Ansaugen (PRELOAD_DONE/"
+            "PRELOAD->IDLE), Schutz gegen Endlos-Loop bei steckendem Faden, "
+            "Statusfenster + display_status, abschaltbar per Config/Befehl")
 
 
 TESTS = [
@@ -8484,6 +8605,8 @@ TESTS = [
      test_extrude_0x05_nachziehen_und_retry_prompt),
     ("Runout CFS-Freigabe + 0x08 Retry-Fenster ohne RESUME-Deadlock (17.12.2026)",
      test_runout_cfs_freigabe_und_0x08_retry),
+    ("Auto-Weiterdrucken nach Spulen-Einschub + Lade-Statusfenster (17.12.2026)",
+     test_insert_resume_und_ladestatus),
     ("Python-3.9-Syntax", test_python39),
 ]
 

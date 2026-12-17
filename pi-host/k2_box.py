@@ -2342,6 +2342,11 @@ def parse_options(opts):
         # Quelle EXTERN, keine Freigabe): RESUME gesperrt, Druck bleibt
         # pausiert. Default AN; nur mit allow_write UND allow_move.
         "runout_resume_load": _bool("runout_resume_load", True),
+        # 17.12.2026: Nach Filamentende (oder Einzugsfehler vor dem Hub) in der
+        # Druckpause automatisch einziehen, spülen und weiterdrucken, sobald am
+        # betroffenen CFS-Fach neues Filament eingeschoben und von der CFS
+        # fertig angesaugt wurde (KTWO_BOX_INSERT_RESUME ENABLE=0|1).
+        "runout_insert_resume": _bool("runout_insert_resume", True),
         # Material-DB (Creality material_database.json, NICHT im Repo; von
         # install.sh vom Drucker kopiert). Leer = aus: bisheriges Verhalten.
         "material_database": _str("material_database", ""),
@@ -2542,7 +2547,8 @@ def parse_klipper_config(config):
                "poll_interval", "reconnect_preload", "allow_move", "pause_on_failure",
                "filament_sensor", "cut_sensor", "runout_refill",
                "runout_require_color", "runout_resume",
-               "resume_redo_change", "runout_resume_load", "material_database", "flush_mode",
+               "resume_redo_change", "runout_resume_load", "runout_insert_resume",
+               "material_database", "flush_mode",
                "remain_material_file", "flush_clean", "flush_blow", "flush_blow_fan",
                "flush_clog_check", "ending_material_purge", "end_print_unload",
                "end_print_clear_load_error", "cancel_interrupt", "filament_source_file", "extern_rfid",
@@ -3772,9 +3778,14 @@ class PrinterK2Box:
         self.extern_last = ""
         self.extern_rfid_last = ""
         # 17.12.2026: Nachzieh-Hilfe nach gescheitertem CFS-Einzug (EXTRUDE)
+        # + automatisches Weiterdrucken nach Spulen-Einschub am leeren Fach
         self._retry_load_tnn = ""
         self._retry_prompt_open = False
+        self._loading_prompt_open = False
+        self._loading_msg_set = False
         self._print_hold_suspended = False
+        self.insert_resume = bool(self.cfg.get("runout_insert_resume", True))
+        self._insert_resume = None
         for name, func, desc in (
                 ("KTWO_BOX_PRE_OPT", self.cmd_pre_opt,
                  "Wechsel beginnen (= M8200 P) [TNN=T1A] [Z_HOP=mm]"),
@@ -3826,6 +3837,9 @@ class PrinterK2Box:
                 ("KTWO_BOX_AUTO_REFILL", self.cmd_auto_refill,
                  "Auto-Nachladen an/aus (= Stock BOX_ENABLE_AUTO_REFILL) "
                  "[ENABLE=0|1]"),
+                ("KTWO_BOX_INSERT_RESUME", self.cmd_insert_resume,
+                 "Nach Einlegen einer neuen Spule am leeren CFS-Fach "
+                 "automatisch einziehen & weiterdrucken [ENABLE=0|1]"),
                 ("KTWO_BOX_REMAIN", self.cmd_remain,
                  "Material in der Düse anzeigen/korrigieren (Nicht-Stock) "
                  "[COLOR=0RRGGBB] [TYPE=<id>] [TNN=T1A] [CLEAR=1]"),
@@ -4506,6 +4520,7 @@ class PrinterK2Box:
             self._readdr_laeufe = 0
             self._readdr_ab = 0.
             st = parsed if isinstance(parsed, dict) else {}
+            self._check_insert_resume(st)
             if st.get("kind") not in ("state", "state_v113"):
                 return              # Ereignis (0x30) – Zustand unbekannt
             if st.get("state") != _BOX.BOX_STATE_ERROR:
@@ -4570,6 +4585,8 @@ class PrinterK2Box:
             "resume_redo_change": bool(self.cfg.get("resume_redo_change")),
             # Auto-Nachladen (Stock-Statusnamen 'auto_refill'/'same_material')
             "auto_refill": 1 if self.auto_refill else 0,
+            "insert_resume": 1 if self.insert_resume else 0,
+            "insert_resume_waiting": (self._insert_resume or {}).get("tnn") or "",
             "same_material": [["T%d%s" % (self.cfg.get("box_addr", 1), x)
                                for x in g] for g in self.same_material],
             "runout_last": self.runout_last or "",
@@ -5961,10 +5978,199 @@ class PrinterK2Box:
 
     def _close_prompt(self):
         self._retry_prompt_open = False
+        self._loading_prompt_open = False
         try:
             self.gcode.respond_info("action:prompt_end")
         except Exception:
             pass
+
+    def _set_loading_msg(self, text):
+        ds = self._lookup("display_status")
+        if ds is not None and hasattr(ds, "message"):
+            try:
+                ds.message = text
+                self._loading_msg_set = bool(text)
+            except Exception:
+                pass
+
+    def _clear_loading_status(self, close_prompt=True):
+        if self._loading_msg_set:
+            self._loading_msg_set = False
+            self._set_loading_msg(None)
+        if close_prompt and self._loading_prompt_open:
+            self._close_prompt()
+        else:
+            self._loading_prompt_open = False
+
+    def _show_loading_prompt(self, tnn):
+        """17.12.2026: Während der ~1–2,5 Minuten Aufheizen + CFS-Einzug +
+        160-mm-Spülen zeigt Mainsail oben links weiter „Paused“ an. Status-
+        Fenster + display_status-Meldung anzeigen, damit klar ist, dass der
+        Druck danach von selbst weiterläuft (verhindert Doppel-RESUME)."""
+        if not tnn:
+            return
+        try:
+            _box, _idx, letter, tnn = parse_tnn(tnn)
+        except ValueError:
+            return
+        tool = self._tool_of(tnn)
+        self._retry_prompt_open = False
+        self._loading_prompt_open = True
+        self._set_loading_msg(
+            "Fach %s (%s) wird geladen & gespült – Druck läuft danach "
+            "automatisch weiter…" % (letter, tnn))
+        zeilen = [
+            "action:prompt_begin Filament wird geladen – Druck setzt "
+            "automatisch fort",
+            "action:prompt_text Fach %s (%s = %s) wird aufgeheizt, bis in den "
+            "Druckkopf eingezogen und am Abfallschacht gespült (ca. 1–2 "
+            "Minuten)." % (letter, tnn, tool),
+            "action:prompt_text Mainsail zeigt währenddessen noch „Paused“ an "
+            "– bitte NICHT zusätzlich auf „Druck fortführen“ klicken, der "
+            "Druck läuft danach von ganz allein weiter.",
+            "action:prompt_footer_button Ausblenden|KTWO_BOX_PROMPT_END|info",
+            "action:prompt_show",
+        ]
+        try:
+            for z in zeilen:
+                self.gcode.respond_info(z)
+        except Exception:
+            logging.exception("k2_box: Statusfenster Nachladen")
+
+    def _arm_insert_resume(self, tnn, check_inlet=False, default_empty=True):
+        """Überwachung für automatisches Einziehen & Weiterdrucken nach dem
+        Einschieben/Ansaugen einer neuen Spule am betroffenen CFS-Fach
+        scharfschalten. Wirft nie."""
+        self._insert_resume = None
+        if not self.insert_resume or not tnn or not self._print_active() \
+                or not self._is_paused() or self._cancel_requested() \
+                or self.source == SOURCE_EXTERN or not self._released() \
+                or not self._homed_ok():
+            return False
+        try:
+            box, idx, letter, tnn = parse_tnn(tnn)
+        except ValueError:
+            return False
+        if box != int(self.cfg.get("box_addr", 1)):
+            return False
+        mask = 1 << idx
+        saw_empty = bool(default_empty)
+        if check_inlet and self.cfg.get("allow_write"):
+            try:
+                inlet = self._ensure_controller().inlet_mask()
+                saw_empty = not bool(inlet & mask)
+            except Exception:
+                pass
+        self._insert_resume = {
+            "tnn": tnn,
+            "letter": letter,
+            "mask": mask,
+            "saw_empty": saw_empty,
+            "preload_done": False,
+            "was_preloading": False,
+            "idle_hits": 0,
+            "triggered": False,
+        }
+        return True
+
+    def _check_insert_resume(self, st):
+        """Aus _poll_ok: erkennt am gewählten leeren CFS-Fach das Einschieben
+        und fertige Ansaugen einer neuen Spule (0x30 EVENT_PRELOAD_DONE bzw.
+        BOX_STATE_PRELOAD -> BOX_STATE_IDLE mit belegtem Einlaufsensor) und
+        reiht einmalig KTWO_BOX_RETRY_LOAD ein. Wirft nie."""
+        ir = self._insert_resume
+        if not ir or not self.insert_resume:
+            return
+        if not self._print_active() or not self._is_paused() \
+                or self._cancel_requested() or self.source == SOURCE_EXTERN \
+                or not self._released():
+            self._insert_resume = None
+            return
+        if ir.get("triggered") or self.chain.get("active"):
+            return
+        letter = ir["letter"]
+        mask = ir["mask"]
+        kind = st.get("kind")
+        if kind == "event":
+            ev = int((st.get("events") or {}).get(letter, 0) or 0)
+            if ev in (_BOX.EVENT_REMOVE, _BOX.EVENT_INSERT):
+                ir["saw_empty"] = True
+                ir["preload_done"] = False
+                ir["idle_hits"] = 0
+                return
+            if ev == _BOX.EVENT_PRELOAD_DONE:
+                ir["saw_empty"] = True
+                ir["preload_done"] = True
+                try:
+                    st = self._ensure_controller().poll_status()
+                    kind = st.get("kind")
+                except Exception:
+                    return
+            else:
+                return
+        if kind not in ("state", "state_v113"):
+            return
+        state = st.get("state")
+        if state == _BOX.BOX_STATE_PRELOAD:
+            ir["saw_empty"] = True
+            ir["was_preloading"] = True
+            ir["idle_hits"] = 0
+            return
+        if state != _BOX.BOX_STATE_IDLE:
+            ir["idle_hits"] = 0
+            return
+        if int(st.get("hub_mask") or 0) != 0:
+            return
+        try:
+            inlet = self._ensure_controller().inlet_mask()
+        except Exception:
+            return
+        if not (inlet & mask):
+            ir["saw_empty"] = True
+            ir["preload_done"] = False
+            ir["was_preloading"] = False
+            ir["idle_hits"] = 0
+            return
+        if not ir.get("saw_empty"):
+            return
+        ready = bool(ir.get("preload_done") or ir.get("was_preloading"))
+        if not ready:
+            ir["idle_hits"] = int(ir.get("idle_hits", 0)) + 1
+            ready = ir["idle_hits"] >= 2
+        if not ready:
+            return
+        tnn = ir["tnn"]
+        ir["triggered"] = True
+        self._insert_resume = None
+        self.konsole.info(
+            "Fach %s (%s) neu eingelegt und von der CFS angesaugt – starte "
+            "automatischen Einzug & Druckfortsetzung (runout_insert_resume)"
+            % (letter, tnn))
+        self._schedule_insert_resume(tnn)
+
+    def _schedule_insert_resume(self, tnn):
+        line = "KTWO_BOX_RETRY_LOAD TNN=%s" % (tnn,)
+
+        def _cb(eventtime):
+            if not self._print_active() or not self._is_paused() \
+                    or self._cancel_requested() or self.chain.get("active") \
+                    or self._head_filament() is True:
+                return
+            fn = (getattr(self.gcode, "run_script", None)
+                  or getattr(self.gcode, "run_script_from_command", None))
+            if fn is not None:
+                try:
+                    fn(line)
+                except Exception as exc:
+                    self.konsole.fehler(
+                        "Automatisches Nachladen/Fortsetzen (%s) "
+                        "fehlgeschlagen: %s" % (tnn, self._exc_text(exc)))
+
+        reg = getattr(self.reactor, "register_callback", None)
+        if reg is not None:
+            reg(_cb)
+        else:
+            _cb(self._now())
 
     def _free_cfs_for_insert(self):
         """Box-ERROR/PRINT am leeren Hub löschen (0x04 [00 01] IDLE) und das
@@ -6070,6 +6276,11 @@ class PrinterK2Box:
             _BOX.STATUS_HUB_NO_MOVE,
         )
         preload_frei = self._free_cfs_for_insert() if vor_hub else False
+        self._clear_loading_status(close_prompt=False)
+        auto_armed = False
+        if im_druck and vor_hub and preload_frei:
+            auto_armed = self._arm_insert_resume(
+                tnn, check_inlet=True, default_empty=False)
         zeilen = [
             "action:prompt_begin CFS-Einzug fehlgeschlagen (Fach %s)" % letter]
         if vor_hub:
@@ -6094,10 +6305,18 @@ class PrinterK2Box:
                 "action:prompt_text Abhilfe: Zufuhrschlauch, Puffer und "
                 "Kopfeinlass auf Knick oder Klemmstelle prüfen.")
         if im_druck:
-            zeilen.append(
-                "action:prompt_text Danach auf „Erneut einziehen & "
-                "Fortsetzen“ klicken. Tritt der Fehler erneut auf, setzt der "
-                "Drucker NICHT fort, sondern bleibt sicher pausiert.")
+            if auto_armed:
+                zeilen.append(
+                    "action:prompt_text Automatik aktiv: Sobald die CFS das "
+                    "neu eingeschobene Filament fertig angesaugt hat, zieht "
+                    "der Drucker es automatisch ein und druckt weiter (oder "
+                    "auf „Erneut einziehen & Fortsetzen“ klicken). Tritt der "
+                    "Fehler erneut auf, bleibt der Drucker sicher pausiert.")
+            else:
+                zeilen.append(
+                    "action:prompt_text Danach auf „Erneut einziehen & "
+                    "Fortsetzen“ klicken. Tritt der Fehler erneut auf, setzt "
+                    "der Drucker NICHT fort, sondern bleibt sicher pausiert.")
             zeilen.append(
                 "action:prompt_button Erneut einziehen & Fortsetzen|"
                 "KTWO_BOX_RETRY_LOAD|primary")
@@ -6197,6 +6416,7 @@ class PrinterK2Box:
             return res
         ch = self._new_chain()
         ch["active"] = True
+        self._insert_resume = None
         # Herkunft der Kette: T = T<n>-Befehl (macros.cfg _KTWO_TOOL_CHANGE
         # bzw. Nachholen im RESUME) – nur dieser Wechsel wird beim RESUME
         # nachgeholt (Stock: resume_tnn nur für Tn_action-Fehler, nicht für
@@ -7536,6 +7756,7 @@ class PrinterK2Box:
 
     def cmd_prompt_end(self, gcmd):
         self._retry_prompt_open = False
+        self._loading_prompt_open = False
         gcmd.respond_info("action:prompt_end")
 
     def cmd_retry_load(self, gcmd):
@@ -7586,6 +7807,7 @@ class PrinterK2Box:
         tool_idx = (box - 1) * len(SLOT_LETTERS) + idx
         if im_druck and not self._homed_ok():
             _err("X/Y/Z nicht referenziert – Fortsetzen im Druck nicht möglich")
+        self._insert_resume = None
         self.cmd_error_clear(gcmd)
         if im_druck:
             _temp, tparam = self._runout_temp(gcmd, tnn)
@@ -7593,6 +7815,7 @@ class PrinterK2Box:
                 "[k2_box] RETRY_LOAD: ziehe %s (Fach %s) in der Pause erneut "
                 "ein – Fortsetzen (RESUME) folgt nur bei Erfolg"
                 % (tnn, letter))
+            self._show_loading_prompt(tnn)
             kopf_leer = (self._head_filament() is False)
             if kopf_leer:
                 self._ending_off = "Nachziehen bei leerem Kopf (RETRY_LOAD)"
@@ -7611,16 +7834,22 @@ class PrinterK2Box:
                  % (tnn, tool_idx, tparam)).strip(),
                 "KTWO_BOX_END_OPT RETURN=0"])
             if self._cancel_requested():
+                self._clear_loading_status(
+                    close_prompt=not self._retry_prompt_open)
                 gcmd.respond_info(
                     "[k2_box] RETRY_LOAD: Druckabbruch (CANCEL) wartet – "
                     "kein RESUME")
                 return None
             if self.chain_error:
+                self._clear_loading_status(
+                    close_prompt=not self._retry_prompt_open)
                 self._respond_error(
                     "[k2_box] RETRY_LOAD: erneuter Einzug %s fehlgeschlagen "
                     "– Druck bleibt sicher PAUSIERT (kein RESUME)" % (tnn,))
                 return None
             if self._head_filament() is not True:
+                self._clear_loading_status(
+                    close_prompt=not self._retry_prompt_open)
                 self._respond_error(
                     "[k2_box] RETRY_LOAD: Kopf-Filamentsensor meldet nach "
                     "dem Einzug von %s kein Filament – Druck bleibt sicher "
@@ -7630,7 +7859,11 @@ class PrinterK2Box:
             gcmd.respond_info(
                 "[k2_box] RETRY_LOAD: %s erfolgreich eingezogen (Kopfsensor "
                 "meldet Filament) – setze Druck fort (RESUME)" % (tnn,))
-            self._script(["RESUME"])
+            try:
+                self._script(["RESUME"])
+            finally:
+                self._clear_loading_status(
+                    close_prompt=not self._retry_prompt_open)
             return None
         if c.get("allow_move") and not self._homed_ok():
             self._script(["G28"])
@@ -7672,6 +7905,8 @@ class PrinterK2Box:
         # Ohne CLEAR = Ende eines RESUME (nach RESUME_BASE): der Abbruch ist
         # erledigt (RESUME hatte den Kopf geprüft bzw. nachgeholt)
         self.aborted = None
+        self._insert_resume = None
+        self._clear_loading_status(close_prompt=True)
         self._m8200_wieder_oeffnen(gcmd)
         z = self.pending_resume_z
         if z is None:
@@ -7851,10 +8086,14 @@ class PrinterK2Box:
             "Schacht, Einzug bis in den Kopf, Spülen; danach Fortsetzen"
             % (tnn,))
         ab = {"step": "RUNOUT", "tnn": tnn, "source": "RUNOUT"}
+        self._insert_resume = None
         self._retry_prompt_open = False
+        self._show_loading_prompt(tnn)
         try:
             self._redo_change(gcmd, ab)
         except Exception:
+            self._clear_loading_status(
+                close_prompt=not self._retry_prompt_open)
             # Hat _extrude_fehler_hilfe bereits das Nachzieh-Fenster
             # (KTWO_BOX_RETRY_LOAD) geöffnet, dieses NICHT mit dem alten
             # RESUME-Fenster überschreiben (chain_error sperrt RESUME).
@@ -7981,13 +8220,22 @@ class PrinterK2Box:
                 "3) Erst danach Fortsetzen."]
         else:
             f = ("Fach %s" % fach) if fach else "das Fach"
+            if self.insert_resume and self._released():
+                schritt3 = (
+                    "3) Automatik aktiv: Sobald die CFS das Filament fertig "
+                    "angesaugt hat, lädt der Drucker es von selbst bis in den "
+                    "Kopf, spült am Schacht und druckt sofort weiter (oder "
+                    "unten auf „Fortsetzen“ klicken).")
+            else:
+                schritt3 = (
+                    "3) Dann Fortsetzen: Der Drucker lädt das Filament selbst "
+                    "bis in den Kopf, spült am Schacht und druckt weiter.")
             schritte = [
                 "1) Neue Spule in %s der CFS einsetzen." % f,
                 "2) Filamentende gerade abschneiden und in die Öffnung von %s "
                 "schieben, bis die CFS es selbst einzieht (Anzeige am Fach "
                 "nicht mehr rot)." % f,
-                "3) Dann Fortsetzen: Der Drucker lädt das Filament selbst bis "
-                "in den Kopf, spült am Schacht und druckt weiter."]
+                schritt3]
         zeilen = ["action:prompt_begin Filament leer – Druck pausiert"]
         zeilen += ["action:prompt_text %s" % z for z in schritte]
         zeilen += ["action:prompt_text Bitte nicht Not-Aus drücken und den "
@@ -8047,7 +8295,8 @@ class PrinterK2Box:
             self._respond_error(
                 "%s – Druck bleibt PAUSIERT. Filament von Hand nachlegen bzw. "
                 "wechseln (z. B. T<n>), dann RESUME." % (msg,))
-            if self._runout_free_cfs():
+            freed = self._runout_free_cfs()
+            if freed:
                 gcmd.respond_info(
                     "[k2_box] RUNOUT: CFS-Sperre aufgehoben (0x04 [00 01] + "
                     "Auto-Ansaugen frei) – neue Spule kann am Fach "
@@ -8059,6 +8308,9 @@ class PrinterK2Box:
                 except Exception as exc:
                     self._respond_error("[k2_box] PAUSE fehlgeschlagen: %s"
                                         % (exc,))
+            self._arm_insert_resume(
+                self.runout_tnn or self._loaded_tnn(),
+                check_inlet=bool(freed), default_empty=True)
             return None
         if hasattr(gcmd, "error"):
             raise gcmd.error(msg)
@@ -8293,6 +8545,21 @@ class PrinterK2Box:
                 "muss passen" if self.cfg.get("runout_require_color")
                 else "egal") + (" – Quelle EXTERN: kein CFS-Nachladen"
                                 if self.source == SOURCE_EXTERN else ""))
+
+    def cmd_insert_resume(self, gcmd):
+        en = gcmd.get_int("ENABLE", None)
+        if en is not None:
+            self.insert_resume = bool(en)
+            if not self.insert_resume:
+                self._insert_resume = None
+        gcmd.respond_info(
+            "[k2_box] Automatisches Weiterdrucken nach Spulen-Einschub "
+            "(runout_insert_resume): %s (wirkt nur im pausierten CFS-Druck "
+            "mit allow_write=%s UND allow_move=%s%s)" % (
+                "AN" if self.insert_resume else "AUS",
+                self.cfg.get("allow_write"), self.cfg.get("allow_move"),
+                ("; wartet aktuell auf %s" % self._insert_resume["tnn"])
+                if self._insert_resume else ""))
 
     def cmd_remain(self, gcmd):
         """KTWO_BOX_REMAIN [COLOR=0RRGGBB|none] [TYPE=<id>|none] [TNN=T1A]
@@ -8985,8 +9252,10 @@ class PrinterK2Box:
         self._keep_start_pos = None
         self.runout_tnn = ""
         self._retry_load_tnn = ""
+        self._insert_resume = None
         self._print_hold_suspended = False
-        if self._retry_prompt_open:
+        self._clear_loading_status(close_prompt=False)
+        if self._retry_prompt_open or self._loading_prompt_open:
             self._close_prompt()
         if had_error and self.cfg.get("allow_write") \
                 and self.source != SOURCE_EXTERN:

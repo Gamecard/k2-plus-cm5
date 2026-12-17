@@ -429,6 +429,14 @@ const WERTE = [
    option: "runout_require_color", typ: "bool", standard: true,
    text: "Gilt für das automatische Nachladen: An = das Ersatzfach muss "
      + "gleiches Material und gleiche Farbe haben. Aus = Material genügt."},
+  {id: "runout_insert", gruppe: "CFS: Laden und Spülen",
+   titel: "Nach Einlegen einer neuen Spule sofort weiterdrucken",
+   sektion: "k2_box", option: "runout_insert_resume", typ: "bool",
+   standard: true,
+   text: "An: pausiert der Druck wegen leerer Spule, genügt es, neues Filament "
+     + "in dasselbe CFS-Fach zu schieben – sobald die CFS es angesaugt hat, "
+     + "lädt der Drucker selbst bis in den Kopf, spült und druckt ohne Klick "
+     + "weiter. Aus: er wartet nach dem Einschieben auf „Fortsetzen“."},
   {id: "redo", gruppe: "CFS: Laden und Spülen",
    titel: "Abgebrochenen Farbwechsel beim Fortsetzen nachholen",
    sektion: "k2_box", option: "resume_redo_change", typ: "bool",
