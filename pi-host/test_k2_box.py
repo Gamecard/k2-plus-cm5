@@ -8238,6 +8238,97 @@ def test_extrude_0x05_nachziehen_und_retry_prompt():
             "Einzug + print_hold + RESUME; Leerlauf ohne RESUME + Sperren")
 
 
+def test_runout_cfs_freigabe_und_0x08_retry():
+    """Live-Vorfall 17.12.2026 mittags (Fach B, Schicht 37/37):
+    1) Im echten Druck (KTWO_BOX_PRINT_START -> print_hold=True) läuft Spule B
+       leer (0x50, Kopf+Hub leer, Auto-Nachladen aus) -> KTWO_BOX_RUNOUT muss
+       die CFS sofort freischalten (0x04 [00 01] + 0x0d [0f 01] + 0x0f [00]),
+       damit das neue Filament beim Einschieben tatsächlich angesaugt wird.
+    2) Klickt der Nutzer auf Fortsetzen (RESUME) und Stage 1 scheitert erst mit
+       0x05 und beim Nachziehen mit 0x08 (STATUS_PRETENSION, vor dem Hub), darf
+       NICHT wieder das durch chain_error gesperrte RESUME-Fenster aufgehen,
+       sondern CFS wird erneut freigeschaltet (0x08 in vor_hub) und das
+       Nachzieh-Fenster mit KTWO_BOX_RETRY_LOAD öffnet sich.
+    3) KTWO_BOX_RETRY_LOAD zieht T1B ein (ohne leeres Restmaterial-Ausspülen),
+       stellt print_hold wieder her, löscht runout_tnn + ending_material und
+       setzt mit RESUME fort."""
+    bus, printer, mod = build_runout(runout_refill="False")
+    ctl = mod._ensure_controller()
+    ctl.loaded_slot = "B"
+    bus.slots["B"]["filament"] = False
+    # Echter Druckzustand wie nach START_PRINT -> KTWO_BOX_PRINT_START:
+    mod.cmd_print_start(FakeGcmd({}))
+    printer.paused, printer.print_state = True, "paused"
+    printer._refresh()
+    bus.state, bus.print_frame_status = 2, 0x50
+    mod.ending_material = {"slot": "B", "tnn": "T1B",
+                           "why": "Box-Status 0x50 im Druck"}
+    assert ctl.print_hold and bus.preload_enable == 0 and bus.inhibit == 1
+
+    # 1) Runout tritt ein -> CFS sofort in IDLE + Auto-Ansaugen frei!
+    bus.calls[:] = []
+    printer.gcode.infos[:] = []
+    mod.cmd_runout(FakeGcmd({}))
+    assert mod.runout_tnn == "T1B"
+    assert mod.get_status()["retry_load_tnn"] == "T1B"
+    assert bus.state == 0 and bus.preload_enable == 1 and bus.inhibit == 0
+    assert not ctl.print_hold and mod._print_hold_suspended is True
+    rinf = list(printer.gcode.infos)
+    assert rinf.count("action:prompt_show") == 1
+    assert "action:prompt_begin Filament leer – Druck pausiert" in rinf
+
+    # 2) Verfrühtes RESUME: 1. mode-0-Versuch -> 0x05, Auto-Retry -> 0x08
+    m0_n = [0]
+    orig_h = bus._handle
+
+    def fail_05_then_08(addr, fun, payload, orig=orig_h):
+        if fun == 0x10 and len(payload) >= 2 and payload[1] == 0:
+            m0_n[0] += 1
+            bus.mode0_status = 0x05 if m0_n[0] == 1 else 0x08
+        return orig(addr, fun, payload)
+    bus._handle = fail_05_then_08
+    printer.gcode.infos[:] = []
+    _check_raises(mod.cmd_resume_check, {"MOVE": "1"},
+                  ["RESUME gesperrt", "0x08"])
+    assert m0_n[0] == 2, m0_n
+    assert printer.paused and "0x08" in mod.chain_error
+    # 0x08 gehört zu vor_hub -> CFS wieder aus ERROR geholt + Preload frei!
+    assert bus.state == 0 and bus.stored_error == 0
+    assert bus.preload_enable == 1 and bus.inhibit == 0
+    assert mod._print_hold_suspended is True
+    pinf = list(printer.gcode.infos)
+    # Genau EIN Fenster – und zwar RETRY_LOAD statt totem RESUME-Knopf!
+    assert pinf.count("action:prompt_show") == 1, pinf
+    assert "action:prompt_begin CFS-Einzug fehlgeschlagen (Fach B)" in pinf
+    assert ("action:prompt_button Erneut einziehen & Fortsetzen|"
+            "KTWO_BOX_RETRY_LOAD|primary") in pinf
+    assert "action:prompt_footer_button Fortsetzen|RESUME|primary" not in pinf
+    assert any("automatische Ansaugen am Fach ist jetzt frei" in z
+               for z in pinf), pinf
+
+    # 3) Neue Spule steckt in Fach B -> Klick auf KTWO_BOX_RETRY_LOAD
+    bus._handle = orig_h
+    bus.mode0_status = None
+    bus.slots["B"]["filament"] = True
+    bus.head_at_mm = bus.odo + 100.0
+    printer.gcode.infos[:] = []
+    n_sc = len(printer.gcode.scripts)
+    printer.gcode.run_script_from_command("KTWO_BOX_RETRY_LOAD")
+    sc = printer.gcode.scripts[n_sc:]
+    assert "RESUME" in sc, sc
+    # Kein unnötiges 80-mm-Restmaterial-Ausspülen bei bereits leerem Kopf:
+    assert "G1 E80 F360" not in sc, sc
+    st = mod.get_status()
+    assert st["chain_error"] == "" and st["head_filament"] is True
+    assert st["loaded_tnn"] == "T1B" and st["ending_material"] is False
+    assert mod.runout_tnn == "" and st["retry_load_tnn"] == ""
+    assert ctl.print_hold and bus.preload_enable == 0 and bus.inhibit == 1
+    assert not printer.paused and printer.print_state == "printing"
+    return ("Runout gibt CFS-Preload frei; verfrühtes RESUME mit 0x05->0x08 "
+            "entsperrt CFS erneut + zeigt KTWO_BOX_RETRY_LOAD statt Deadlock; "
+            "RETRY_LOAD zieht ein, stellt print_hold her und setzt fort")
+
+
 TESTS = [
     ("kompletter Load-Ablauf (B)", test_load_ok),
     ("Fehlerabbruch 0x0c mit Meldung (A ~245 mm)",
@@ -8391,6 +8482,8 @@ TESTS = [
      test_temp_flush_und_makro),
     ("CFS-Einzug 0x05 Auto-Nachziehen + Hinweisfenster KTWO_BOX_RETRY_LOAD (17.12.2026)",
      test_extrude_0x05_nachziehen_und_retry_prompt),
+    ("Runout CFS-Freigabe + 0x08 Retry-Fenster ohne RESUME-Deadlock (17.12.2026)",
+     test_runout_cfs_freigabe_und_0x08_retry),
     ("Python-3.9-Syntax", test_python39),
 ]
 
